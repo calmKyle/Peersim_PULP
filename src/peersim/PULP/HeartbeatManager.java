@@ -1,199 +1,114 @@
 package peersim.PULP;
 
+import peersim.core.*;
+import peersim.config.*;
+import peersim.cdsim.CDProtocol;
 import java.math.BigInteger;
 import java.util.*;
-import java.util.Map.Entry;
 
-import peersim.config.Configuration;
-import peersim.core.CommonState;
+/**
+ * <h1>HeartbeatManager</h1>
+ * Lightweight, dependency‑free liveness tracker that piggy‑backs on the
+ * traffic the Pulp protocol already exchanges (Cyclon shuffles +
+ * IWANT/IHAVE/DATA pulls).  Every time a node sees any valid Pulp
+ * message from a peer it should call {@link #notifyContact} so we can
+ * stamp the time of last activity.
+ * <p>
+ * A peer is <em>suspected dead</em> if no packet has been observed for
+ * <code>timeout</code> milliseconds – by default three times
+ * <em>τ<sub>pull,max</sub></em> (3 × 30 s = 90 s), which is conservative but
+ * matches the paper’s evaluation setup.
+ * </p>
+ * <p>
+ * The class is a stand‑alone {@link CDProtocol}.  You can attach it to
+ * every PeerSim node exactly like any other protocol and hand a
+ * reference to your {@code PulpProtocol} implementation via the setter
+ * that is already present there:
+ * </p>
+ * <pre>
+ *  HeartbeatManager hb = (HeartbeatManager) n.getProtocol(hbPid);
+ *  ((PulpProtocol) n.getProtocol(pulpPid)).setHeartbeatManager(hb);
+ * </pre>
+ * <p>
+ * Then, inside <em>PulpProtocol</em> you sprinkle a single line
+ * <code>heartbeatManager.notifyContact(peerId);</code> in the following
+ * spots:
+ * <ul>
+ *   <li>right before you send a message (outbound contact),</li>
+ *   <li>in <code>handlePush</code>, <code>handlePull</code> and
+ *       <code>handleReply</code> once you have verified the sender.</li>
+ * </ul>
+ * That’s it – no extra network traffic, no timers to tune.
+ *
+ * @author ChatGPT
+ */
+public class HeartbeatManager implements Protocol, CDProtocol {
 
-public class HeartbeatManager {
+    /* --- configuration keys --- */
+    private static final String PAR_TIMEOUT = "timeout"; // milliseconds
 
-    // These constants come from the original PulpProtocol
-    private static final long MESSAGE_EXPIRATION_MS = 4001;
-    private static final int GOSSIP_ADVERTISE_ROUNDS = 2;
-    private static final int HISTORY_GOSSIP = Configuration.getInt(
-            "HISTORY_GOSSIP", 3);
+    /* --- immutable parameters --- */
+    /** Inactivity threshold before a peer is suspected failed. */
+    private final long timeout;
 
-    private static final double DECAY_FACTOR = 0.9;
+    /* --- per‑node runtime state --- */
+    private final Map<BigInteger, Long> lastSeen = new HashMap<>();
 
-    private Map<Long, EphemeralMsgInfo> ephemeralCache;
-    private Map<BigInteger, PeerScoreInfo> peerScores;
-    private PulpProtocol protocol;
-    //    private boolean isDEBUG = Configuration.getBoolean("DEBUG_GOSSIPSUB", false);
-    private boolean isDEBUG = true;
+    /* ------------------------------------------------------------------ */
+    /*  construction / cloning                                            */
+    /* ------------------------------------------------------------------ */
 
-    public HeartbeatManager(PulpProtocol protocol,
-                            Map<Long, EphemeralMsgInfo> ephemeralCache,
-                            Map<BigInteger, PeerScoreInfo> peerScores,
-                            boolean isDEBUG) {
-        this.protocol = protocol;
-        this.ephemeralCache = ephemeralCache;
-        this.peerScores = peerScores;
-        this.isDEBUG = isDEBUG;
+    public HeartbeatManager(String prefix) {
+        // default: 3 × τ_pull,max = 90 s if not specified
+        timeout = Configuration.getLong(prefix + '.' + PAR_TIMEOUT, 90_000);
     }
 
-    public void runHeartbeat(int myPid) {
+    @Override
+    public Object clone() {
+        try {
+            HeartbeatManager cp = (HeartbeatManager) super.clone();
+            cp.lastSeen.putAll(this.lastSeen);
+            return cp;
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*  Public API used by PulpProtocol                                    */
+    /* ------------------------------------------------------------------ */
+
+    /** Record that we have just <em>communicated with</em> {@code peerId}. */
+    public void notifyContact(BigInteger peerId) {
+        lastSeen.put(peerId, CommonState.getTime());
+    }
+
+    /** @return {@code true} if {@code peerId} has been heard from within
+     *         the timeout window. */
+    public boolean isAlive(BigInteger peerId) {
+        Long t = lastSeen.get(peerId);
+        return t != null && (CommonState.getTime() - t) < timeout;
+    }
+
+    /** The current set of peers that have <em>timed‑out</em> (read‑only). */
+    public Set<BigInteger> suspected() {
         long now = CommonState.getTime();
-
-        if (isDEBUG) {
-            System.out.println("[DEBUG HEARTBEAT] Heartbeat at t=" + now +
-                    " Node=" + protocol.getNodeId() +
-                    " ephemeralCacheSize=" + ephemeralCache.size());
+        Set<BigInteger> dead = new HashSet<>();
+        for (var e : lastSeen.entrySet()) {
+            if (now - e.getValue() >= timeout) dead.add(e.getKey());
         }
-
-        // 1) Expire old ephemeral messages
-        expireEphemeralMessages(now);
-
-        // 2) Re-advertise (IHAVE) messages up to GOSSIP_ADVERTISE_ROUNDS times
-        reAdvertiseEphemeral(myPid);
-
-        // 3) Update peer scores & prune/graft if needed
-        if (isDEBUG) {
-            System.out.println("[DEBUG HEARTBEAT] Computing peer scores on node " + protocol.getNodeId());
-        }
-
-
-//        for (Map.Entry<BigInteger, PeerScoreInfo> entry : peerScores.entrySet()) {
-//            PeerScoreInfo psi = entry.getValue();
-//            decayPeerTopicCounters(psi); // <-- new
-//            double oldScore = psi.cachedScore;
-//            double newScore = protocol.computeScore(psi);
-//            psi.cachedScore = newScore;
-//
-//            if (isDEBUG) {
-//                System.out.println("[DEBUG SCORE] Peer=" + entry.getKey() +
-//                        " oldScore=" + oldScore +
-//                        " newScore=" + newScore);
-//            }
-//        }
-
-        for (Map.Entry<BigInteger, PeerScoreInfo> entry
-                : new ArrayList<>(peerScores.entrySet())) {
-            BigInteger      peerID = entry.getKey();
-            PeerScoreInfo   psi    = entry.getValue();
-
-            decayPeerTopicCounters(psi);
-            double oldScore = psi.cachedScore;
-            double newScore = protocol.computeScore(psi);
-            psi.cachedScore = newScore;
-
-            if (isDEBUG) {
-                System.out.printf("[SCORE] peer=%s  old=%.2f  new=%.2f%n",
-                        peerID, oldScore, newScore);
-            }
-
-            /* ---------- apply threshold gates ---------- */
-            if (newScore < GossipScoringConfig.GRAYLIST_THRESHOLD) {
-                /* hard gray-list: drop all RPC from this peer */
-//                protocol.graylistPeer(peerID);
-                continue;  // nothing else to do with a gray-listed peer
-            }
-
-//            if (newScore < GossipScoringConfig.PUBLISH_THRESHOLD) {
-//                /* below publishThreshold → prune from every mesh */
-//                for (String topicID : protocol.meshPeersByTopic.keySet()) {
-//                    if (protocol.inMyMesh(topicID, peerID)) {
-//                        protocol.prunePeer(peerID, topicID);
-//                    }
-//                }
-//            }
-
-            if (newScore < GossipScoringConfig.GOSSIP_THRESHOLD) {
-                /*  gossipThreshold → ignore IHAVE/IWANT from this peer */
-//                protocol.blackholeGossip(peerID);
-            }
-
-            if (newScore > GossipScoringConfig.ACCEPTPX_THRESHOLD) {
-                /* high score → send Peer-Exchange */
-//                protocol.maybeSharePeerExchange(peerID);
-            }
-        }
-
-//        if (PulpProtocol.USE_ADAPTIVE_GOSSIP) {
-//            for (PulpProtocol.GossipTracer gt : protocol.gossipTracer.values())
-//                gt.decay(PulpProtocol.TRACER_DECAY);
-//        }
-
-
-        // Update mesh connections if needed
-//        protocol.updateMeshConnections();
+        return Collections.unmodifiableSet(dead);
     }
 
-    private void expireEphemeralMessages(long now) {
-        Iterator<Entry<Long, EphemeralMsgInfo>> it = ephemeralCache.entrySet().iterator();
-        while (it.hasNext()) {
-            Entry<Long, EphemeralMsgInfo> entry = it.next();
-            EphemeralMsgInfo info = entry.getValue();
-            if (now - info.arrivalTime >= MESSAGE_EXPIRATION_MS) {
-                if (isDEBUG) {
-                    System.out.println("[DEBUG HEARTBEAT] Expiring msg " + entry.getKey() +
-                            " from ephemeralCache on node " + protocol.getNodeId());
-                }
-                it.remove();
-            }
-        }
+    /* ------------------------------------------------------------------ */
+    /*  Periodic housekeeping: purge very old entries so the map doesn’t   */
+    /*  grow forever (runs once per cycle).                                */
+    /* ------------------------------------------------------------------ */
+
+    @Override
+    public void nextCycle(Node n, int pid) {
+        long now = CommonState.getTime();
+        // remove entries that have been dead for > 2 × timeout
+        lastSeen.entrySet().removeIf(e -> now - e.getValue() >= 2 * timeout);
     }
-
-    private void reAdvertiseEphemeral(int myPid) {
-
-        /* Send at most HISTORY_GOSSIP adverts this heartbeat */
-        int sentThisRound = 0;
-
-        for (EphemeralMsgInfo info : new ArrayList<>(ephemeralCache.values())) {
-            if (sentThisRound >= HISTORY_GOSSIP) break;          // done for this beat
-            if (info.advertiseCount >= GOSSIP_ADVERTISE_ROUNDS) continue;
-
-            if (isDEBUG) {
-                System.out.printf("[HB-IHAVE] t=%d  node=%s  adv ID=%d  cnt=%d%n",
-                        CommonState.getTime(), protocol.getNodeId(),
-                        info.message.id, info.advertiseCount);
-            }
-
-            /*
-            * Need to rework on advertisement ?*/
-//            protocol.advertiseMessageIHAVE(info.message, myPid);
-            info.advertiseCount++;
-            sentThisRound++;
-        }
-    }
-
-//    private void reAdvertiseEphemeral(int myPid) {
-//        for (EphemeralMsgInfo info : ephemeralCache.values()) {
-//            if (info.advertiseCount < GOSSIP_ADVERTISE_ROUNDS) {
-//                if (isDEBUG) {
-//                    System.out.println("[DEBUG HEARTBEAT] Re-advertising msgID=" + info.message.id +
-//                            " node=" + protocol.getNodeId() +
-//                            " advCount=" + info.advertiseCount);
-//                }
-//                protocol.advertiseMessageIHAVE(info.message, myPid);
-//                info.advertiseCount++;
-//            }
-//        }
-//    }
-
-    /**
-     * Decays each peer’s counters on each topic by DECAY_FACTOR.
-     */
-    private void decayPeerTopicCounters(PeerScoreInfo psi) {
-        for (Map.Entry<String, PeerScoreInfo.TopicScores> e : psi.topicScoresMap.entrySet()) {
-            String t = e.getKey();
-            PeerScoreInfo.TopicScores ts = e.getValue();
-            GossipScoringConfig.TopicParam p =
-                    GossipScoringConfig.TOPIC_PARAMS.getOrDefault(
-                            t, GossipScoringConfig.DEFAULT_TOPIC_PARAM);
-
-            ts.firstMessageDeliveries = ts.firstMessageDeliveries * p.firstMsgDecay;
-            ts.invalidMessages        = ts.invalidMessages  * p.invalidMsgDecay;
-            ts.meshMsgDelivered       = ts.meshMsgDelivered * p.meshDeliveriesDecay;
-
-            /* expected messages grows each heartbeat by the threshold */
-            ts.meshMsgExpected = ts.meshMsgExpected * p.meshDeliveriesDecay
-                    + p.meshDeliveriesThreshold;
-            ts.underDelivery   = Math.max(0,
-                    ts.meshMsgExpected - ts.meshMsgDelivered);
-        }
-    }
-
-
 }

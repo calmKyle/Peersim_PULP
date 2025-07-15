@@ -1,350 +1,114 @@
 package peersim.PULP;
 
 import peersim.GossipSub.*;
-import peersim.GossipSub.Block;
 import peersim.config.Configuration;
-import peersim.core.CommonState;
-import peersim.core.Network;
-import peersim.core.Node;
+import peersim.core.*;
 
 import java.math.BigInteger;
-import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /**
- * Initializes each node with a unique random NodeId.
- * The block proposer node is chosen at random.
+ * Minimal distribution that assigns a NodeId to every peer and subscribes it
+ * to the (few) broadcast topics – no shard-level custody, just vanilla PULP.
  */
-public class CustomDistribution implements peersim.core.Control {
+public class CustomDistribution implements Control {
 
-    private static final String PAR_PROT = "protocol";
+    /* ------------------------------ cfg keys ------------------------------ */
+    private static final String PAR_PROT = "protocol";   // PulpProtocol pid
+    private static final String PAR_HB   = "hbprot";     // HeartbeatManager pid
 
-    private static final int NUMBER_OF_TOPICS = Configuration.getInt("NUMBER_OF_TOPICS", 64);
-    private static final int NUMBER_OF_VALIDATOR_NODES = Configuration.getInt("NUMBER_OF_VALIDATORS", 8192);
-    private static final int NUMBER_OF_ROWSCOLS_IN_A_TOPIC = Configuration.getInt("NUMBER_OF_ROWS_AND_COLS_IN_A_TOPIC",
-            16);
-    private static final int NUMBER_OF_VALIDATORS_PER_TOPIC = Configuration.getInt("NUMBER_OF_VALIDATORS_PER_TOPIC",
-            128);
+    /* ------------------------------ params -------------------------------- */
+    private static final int     NUMBER_OF_TOPICS = Configuration.getInt ("NUMBER_OF_TOPICS", 1);
+    private static final double  MALICIOUS_RATE   = Configuration.getDouble("MALICIOUS_RATE", 0.05);
 
-    // Number of row or column holders per "segment"
-    private static final int NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC = (NUMBER_OF_ROWSCOLS_IN_A_TOPIC == 1)
-            ? NUMBER_OF_VALIDATORS_PER_TOPIC
-            : (int) Math.ceil(
-            (NUMBER_OF_VALIDATORS_PER_TOPIC / 2.0) /
-                    Configuration.getInt("NUMBER_ROWS_OR_COLS_PER_TOPIC"));
+    /* ------------------------------ state --------------------------------- */
+    private final int gossipPID;
+    private final int hbPID;
+    private final UniformRandomGenerator idGen = new UniformRandomGenerator(160, CommonState.r);
+    private static final Random R = CommonState.r;
 
-    // Malicious Rate
-    private static final double MALICIOUS_RATE =
-            Configuration.getDouble("MALICIOUS_RATE", 0.05);
+    public  static final Map<BigInteger, Node>  networkNodes = new LinkedHashMap<>();
+    public  static final Map<String,   Topic>   topics       = new LinkedHashMap<>(NUMBER_OF_TOPICS);
+    public  static Node blockProposerNode;   // picked once at t = 0
 
-    private final int gossipProtocolID;
-    private final UniformRandomGenerator urg;
-//    private static final Random random = new Random();
+    private final String  prefix;
+    private final boolean DEBUG = Configuration.getBoolean("DEBUG_GOSSIPSUB", false);
 
-    private static final Random random = CommonState.r;
-    // blockProposerNode will be assigned at random now
-    public static Node blockProposerNode;
-
-    // Custody maps for row/column
-    public static HashMap<Integer, ArrayList<BigInteger>> rowCustodyNodes = new HashMap<>();
-    public static HashMap<Integer, ArrayList<BigInteger>> columnCustodyNodes = new HashMap<>();
-
-    public static peersim.GossipSub.Block block = new Block(
-            Configuration.getInt("NUMBER_OF_ROWS"),
-            Configuration.getInt("NUMBER_OF_COLUMNS"));
-
-    public static Map<BigInteger, Node> networkNodes = new LinkedHashMap<>();
-    public static Map<String, Topic> topics = new LinkedHashMap<>(NUMBER_OF_TOPICS);
-
-    public final String prefix;
-    private boolean isDEBUG = Configuration.getBoolean("DEBUG_GOSSIPSUB", false);
-
+    /* --------------------------------------------------------------------- */
     public CustomDistribution(String prefix) {
-        this.gossipProtocolID = Configuration.getPid(prefix + "." + PAR_PROT);
-        this.urg = new UniformRandomGenerator(160, CommonState.r);
-        this.prefix = prefix;
+        this.prefix    = prefix;
+        this.gossipPID = Configuration.getPid(prefix+'.'+PAR_PROT);
+        this.hbPID     = Configuration.getPid(prefix+'.'+PAR_HB);
     }
 
+
+
+    /* --------------------------------------------------------------------- */
     @Override
     public boolean execute() {
-        System.out.println("NUMBER_OF_ROWSCOLS_IN_A_TOPIC: " + NUMBER_OF_ROWSCOLS_IN_A_TOPIC);
-        System.out.println("NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC: " + NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC);
-        System.out.println("NUMBER_OF_VALIDATORS_PER_TOPIC: " + NUMBER_OF_VALIDATORS_PER_TOPIC);
+        /* randomly elect a block proposer */
+        int proposerIdx = R.nextInt(Network.size());
 
-        // [ADDED] Randomly pick one index to be block proposer
-        int randomIndex = CommonState.r.nextInt(Network.size());
-        if (isDEBUG){
-            System.out.println("[CustomDistribution] Choosing node index " + randomIndex + " as block proposer");
-        }
-
-        // 1. Assign NodeIDs and pick the random node as block proposer
+        /* iterate over every PeerSim node */
         for (int i = 0; i < Network.size(); i++) {
-            BigInteger nodeId = urg.generate();
-            Node n = Network.get(i);
+            Node n         = Network.get(i);
+            BigInteger id  = idGen.generate();
+            PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
 
-            PulpProtocol ppprotocol = (PulpProtocol) n.getProtocol(gossipProtocolID);
-            ppprotocol.setNodeId(nodeId);
+            /* 2.1 give it a stable NodeId */
+            p.setNodeId(id);
 
-            // Each node also needs a HeartbeatManager
-            HeartbeatManager hm = new HeartbeatManager(
-                    ppprotocol,
-                    ppprotocol.ephemeralCache,
-                    ppprotocol.peerScores,
-                    isDEBUG);
-            ppprotocol.setHeartbeatManager(hm);
+            /* 2.2 plug in its pre-instantiated HeartbeatManager */
+            HeartbeatManager hb = (HeartbeatManager) n.getProtocol(hbPID);
+            if (hb == null)
+                throw new IllegalStateException("HeartbeatManager protocol not found; check your .ini");
 
-            networkNodes.put(nodeId, n);
+            p.setHeartbeatManager(hb);
 
-            // If it's our chosen random index, mark as block proposer
-            if (i == randomIndex) {
-                blockProposerNode = n;
-                ppprotocol.setBlockProposerNode(true);
-                    System.out.println("[CustomDistribution] Node " + i + " / NodeID=" + nodeId + " is BLOCK PROPOSER");
-            } else {
-                ppprotocol.setBlockProposerNode(false);
-            }
+            /* 2.3 remember the node for later look-ups */
+            networkNodes.put(id, n);
 
-            // Mark for malicious
-            double randVal = CommonState.r.nextDouble();
-            if (randVal < MALICIOUS_RATE) {
-                ppprotocol.setMaliciousNode(true);
-                if (isDEBUG){
-                    System.out.println("[CustomDistribution] Node " + i + " / ID=" + nodeId
-                            + " is MALICIOUS!");
-                }
-            } else {
-                ppprotocol.setMaliciousNode(false);
-            }
+            /* 2.4 roles */
+            boolean proposer = (i == proposerIdx);
+            p.setBlockProposerNode(proposer);
+            p.setMaliciousNode(R.nextDouble() < MALICIOUS_RATE);
+
+            if (DEBUG)
+                System.out.printf("[CustomDistribution] idx=%d id=%s proposer=%b malicious=%b%n",
+                        i, id.toString(16), proposer, p.isMaliciousNode());
         }
 
-        // 2. Initialize topics and assign custody
-        try {
-            initTopics();
-            assignCustodyWithChunks();
-        } catch (NoSuchAlgorithmException e) {
-            e.printStackTrace();
-        }
+        /* create ≤ NUMBER_OF_TOPICS broadcast topics */
+        initTopics();
 
+        /* subscribe every peer to every topic (simple but sufficient) */
+        subscribeAll();
+
+        /* build the initial mesh */
+        new TopicBasedMesh(prefix).createTopicMesh();
+
+        /* keep simulator running */
         return false;
     }
 
-    public Map<BigInteger, Node> getNetworkNodes() {
-        return networkNodes;
-    }
-
-    /**
-     * Creates all required Topic objects and stores them in `topics`.
-     */
-    private void initTopics() throws NoSuchAlgorithmException {
-        System.out.println("Initializing topics...");
-
+    /* --------------------------- helpers ---------------------------------- */
+    private void initTopics() {
         for (int i = 1; i <= NUMBER_OF_TOPICS; i++) {
-            Topic topic = new Topic("Topic-" + i);
-            topics.put(topic.topicID, topic);
+            Topic t = new Topic("Topic-" + i);
+            topics.put(t.topicID, t);
         }
     }
 
-    /**
-     * Assign row and column custody to validator nodes in chunks.
-     */
-    private void assignCustodyWithChunks() {
-        System.out.println("Assigning row/column custody in chunks...");
-
-        // 1. Build a validator list that excludes the block proposer
-        List<Node> validatorNodes = new ArrayList<>();
+    private void subscribeAll() {
         for (Node n : networkNodes.values()) {
-            if (n == blockProposerNode) {
-                continue;
-            }
-            if (validatorNodes.size() >= NUMBER_OF_VALIDATOR_NODES) {
-                break;
-            }
-            validatorNodes.add(n);
-        }
-
-        // 2. Initialize row/column counters and topic counters
-        int rowNumber = 0;
-        int columnNumber = 0;
-        rowCustodyNodes.put(rowNumber, new ArrayList<>());
-        columnCustodyNodes.put(columnNumber, new ArrayList<>());
-
-        int topicNumber = 1; // Start from topic 1
-        int assignedInCurrentTopic = 0; // how many nodes assigned so far in the current topic
-
-        // 3. Iterate through validatorNodes in a loop
-        int i = 0;
-        while (i < validatorNodes.size()) {
-            // If assigned enough for the current topic, move to next
-            if (assignedInCurrentTopic >= NUMBER_OF_VALIDATORS_PER_TOPIC) {
-                topicNumber++;
-                assignedInCurrentTopic = 0;
-            }
-
-            // ROW CHUNK
-            ChunkResult rowResult = assignCustodyChunk(
-                    validatorNodes,
-                    i,
-                    NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC,
-                    topicNumber,
-                    assignedInCurrentTopic,
-                    rowNumber,
-                    "row");
-            i = rowResult.nextNodeIndex;
-            assignedInCurrentTopic = rowResult.assignedInThisTopic;
-            rowNumber = rowResult.nextLabelNumber;
-
-            if (i >= validatorNodes.size()) {
-                break;
-            }
-            if (assignedInCurrentTopic >= NUMBER_OF_VALIDATORS_PER_TOPIC) {
-                topicNumber++;
-                assignedInCurrentTopic = 0;
-            }
-
-            // COLUMN CHUNK
-            ChunkResult colResult = assignCustodyChunk(
-                    validatorNodes,
-                    i,
-                    NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC,
-                    topicNumber,
-                    assignedInCurrentTopic,
-                    columnNumber,
-                    "column");
-            i = colResult.nextNodeIndex;
-            assignedInCurrentTopic = colResult.assignedInThisTopic;
-            columnNumber = colResult.nextLabelNumber;
-        }
-
-        // 4. Create the mesh in each topic
-        TopicBasedMesh tbm = new TopicBasedMesh(this.prefix);
-        tbm.createTopicMesh();
-
-        // 5. AFTER all custody assignments are done, verify
-        for (Map.Entry<BigInteger, Node> entry : networkNodes.entrySet()) {
-            PulpProtocol ppprotocol = (PulpProtocol) entry.getValue().getProtocol(gossipProtocolID);
-            String c1 = ppprotocol.custody1;
-            String c2 = ppprotocol.custody2;
-
-            if (c1 == null || c2 == null || c1.isEmpty() || c2.isEmpty()) {
-                if(isDEBUG){
-                    System.out.println("[CUSTODY WARNING] Node " + ppprotocol.getNodeId()
-                            + " has incomplete custody: c1=" + c1 + ", c2=" + c2);
+            PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+            for (Topic t : topics.values()) {
+                if (!p.isSubscribedToTopic(t)) {
+                    p.subscribeTopic(t);
+                    p.localMesh .put(t.topicID, new HashSet<>());
+                    p.gossipMesh.put(t.topicID, new HashSet<>());
+                    t.addMember(n);
                 }
-
-            }
-        }
-    }
-
-    private static class ChunkResult {
-        int nextNodeIndex;
-        int assignedInThisTopic;
-        int nextLabelNumber;
-
-        ChunkResult(int nextNodeIndex, int assignedInThisTopic, int nextLabelNumber) {
-            this.nextNodeIndex = nextNodeIndex;
-            this.assignedInThisTopic = assignedInThisTopic;
-            this.nextLabelNumber = nextLabelNumber;
-        }
-    }
-
-    private ChunkResult assignCustodyChunk(
-            List<Node> validatorNodes,
-            int startIndex,
-            int chunkSize,
-            int topicNumber,
-            int assignedSoFar,
-            int labelNumber,
-            String labelPrefix) {
-        int i = startIndex;
-        int assignedInTopic = assignedSoFar;
-
-        for (int count = 0; count < chunkSize; count++) {
-            if (i >= validatorNodes.size()) break;
-            if (assignedInTopic >= NUMBER_OF_VALIDATORS_PER_TOPIC) break;
-
-            Node node = validatorNodes.get(i++);
-            PulpProtocol ppprotocol = (PulpProtocol) node.getProtocol(gossipProtocolID);
-            BigInteger nodeId = ppprotocol.getNodeId();
-
-            // Primary custody
-            ppprotocol.custody1 = labelPrefix + labelNumber;
-            if (labelPrefix.equals("row")) {
-                rowCustodyNodes.computeIfAbsent(labelNumber, k -> new ArrayList<>()).add(nodeId);
-            } else {
-                columnCustodyNodes.computeIfAbsent(labelNumber, k -> new ArrayList<>()).add(nodeId);
-            }
-
-            // Secondary custody
-            int dimension = Configuration.getInt("NUMBER_OF_ROWS");
-            int randomX;
-            do {
-                randomX = random.nextInt(dimension);
-            } while (randomX == labelNumber);
-
-            ppprotocol.custody2 = labelPrefix + randomX;
-            if (labelPrefix.equals("row")) {
-                rowCustodyNodes.computeIfAbsent(randomX, k -> new ArrayList<>()).add(nodeId);
-            } else {
-                columnCustodyNodes.computeIfAbsent(randomX, k -> new ArrayList<>()).add(nodeId);
-            }
-
-            // Subscribe to the primary topic
-            subscribeNodeToTopic(ppprotocol, node, topicNumber);
-
-            // Subscribe to a secondary topic determined by randomX
-            int secondaryTopicNumber = (randomX / Configuration.getInt("NUMBER_ROWS_OR_COLS_PER_TOPIC")) + 1;
-            if (NUMBER_OF_ROWSCOLS_IN_A_TOPIC == 1) {
-                if (labelPrefix.equals("row")) {
-                    secondaryTopicNumber = (randomX * 2) + 1;
-                } else {
-                    secondaryTopicNumber = (randomX * 2) + 2;
-                }
-                if (secondaryTopicNumber > NUMBER_OF_TOPICS) {
-                    secondaryTopicNumber = secondaryTopicNumber % NUMBER_OF_TOPICS;
-                    if (secondaryTopicNumber == 0) {
-                        secondaryTopicNumber = NUMBER_OF_TOPICS;
-                    }
-                }
-            }
-            subscribeNodeToTopic(ppprotocol, node, secondaryTopicNumber);
-
-            assignedInTopic++;
-
-            // If assigned chunkSize nodes in this row/col, move to next labelNumber
-            if (assignedInTopic % chunkSize == 0) {
-                labelNumber++;
-                if (labelPrefix.equals("row")) {
-                    rowCustodyNodes.putIfAbsent(labelNumber, new ArrayList<>());
-                } else {
-                    columnCustodyNodes.putIfAbsent(labelNumber, new ArrayList<>());
-                }
-            }
-
-            if (isDEBUG) {
-                System.out.println(
-                        "[CHUNK " + labelPrefix.toUpperCase() + "] Node=" + nodeId
-                                + ", T1=" + topicNumber + ", T2=" + secondaryTopicNumber
-                                + ", C1=" + ppprotocol.custody1 + ", C2=" + ppprotocol.custody2);
-            }
-        }
-
-        return new ChunkResult(i, assignedInTopic, labelNumber);
-    }
-
-    private void subscribeNodeToTopic(PulpProtocol ppprotocol, Node node, int topicNumber) {
-        Topic topic = topics.get("Topic-" + topicNumber);
-        if (topic == null) {
-            return;
-        }
-        if (!ppprotocol.isSubscribedToTopic(topic)) {
-            ppprotocol.subscribeTopic(topic);
-            ppprotocol.localMesh.put(topic.topicID, new HashSet<>());
-            ppprotocol.gossipMesh.put(topic.topicID, new HashSet<>());
-            topic.addMember(node);
-
-            if (isDEBUG) {
-                System.out.println(
-                        "[SUBSCRIBE] Node " + ppprotocol.getNodeId() + " -> Topic-" + topicNumber);
             }
         }
     }
