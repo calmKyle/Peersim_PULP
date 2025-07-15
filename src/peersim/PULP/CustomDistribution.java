@@ -82,38 +82,38 @@ public class CustomDistribution implements peersim.core.Control {
             BigInteger nodeId = urg.generate();
             Node n = Network.get(i);
 
-            GossipSubProtocol gsp = (GossipSubProtocol) n.getProtocol(gossipProtocolID);
-            gsp.setNodeId(nodeId);
+            PulpProtocol ppprotocol = (PulpProtocol) n.getProtocol(gossipProtocolID);
+            ppprotocol.setNodeId(nodeId);
 
             // Each node also needs a HeartbeatManager
             HeartbeatManager hm = new HeartbeatManager(
-                    gsp,
-                    gsp.ephemeralCache,
-                    gsp.peerScores,
+                    ppprotocol,
+                    ppprotocol.ephemeralCache,
+                    ppprotocol.peerScores,
                     isDEBUG);
-            gsp.setHeartbeatManager(hm);
+            ppprotocol.setHeartbeatManager(hm);
 
             networkNodes.put(nodeId, n);
 
             // If it's our chosen random index, mark as block proposer
             if (i == randomIndex) {
                 blockProposerNode = n;
-                gsp.setBlockProposerNode(true);
+                ppprotocol.setBlockProposerNode(true);
                     System.out.println("[CustomDistribution] Node " + i + " / NodeID=" + nodeId + " is BLOCK PROPOSER");
             } else {
-                gsp.setBlockProposerNode(false);
+                ppprotocol.setBlockProposerNode(false);
             }
 
             // Mark for malicious
             double randVal = CommonState.r.nextDouble();
             if (randVal < MALICIOUS_RATE) {
-                gsp.setMaliciousNode(true);
+                ppprotocol.setMaliciousNode(true);
                 if (isDEBUG){
                     System.out.println("[CustomDistribution] Node " + i + " / ID=" + nodeId
                             + " is MALICIOUS!");
                 }
             } else {
-                gsp.setMaliciousNode(false);
+                ppprotocol.setMaliciousNode(false);
             }
         }
 
@@ -221,13 +221,13 @@ public class CustomDistribution implements peersim.core.Control {
 
         // 5. AFTER all custody assignments are done, verify
         for (Map.Entry<BigInteger, Node> entry : networkNodes.entrySet()) {
-            GossipSubProtocol gsp = (GossipSubProtocol) entry.getValue().getProtocol(gossipProtocolID);
-            String c1 = gsp.custody1;
-            String c2 = gsp.custody2;
+            PulpProtocol ppprotocol = (PulpProtocol) entry.getValue().getProtocol(gossipProtocolID);
+            String c1 = ppprotocol.custody1;
+            String c2 = ppprotocol.custody2;
 
             if (c1 == null || c2 == null || c1.isEmpty() || c2.isEmpty()) {
                 if(isDEBUG){
-                    System.out.println("[CUSTODY WARNING] Node " + gsp.getNodeId()
+                    System.out.println("[CUSTODY WARNING] Node " + ppprotocol.getNodeId()
                             + " has incomplete custody: c1=" + c1 + ", c2=" + c2);
                 }
 
@@ -263,11 +263,11 @@ public class CustomDistribution implements peersim.core.Control {
             if (assignedInTopic >= NUMBER_OF_VALIDATORS_PER_TOPIC) break;
 
             Node node = validatorNodes.get(i++);
-            GossipSubProtocol gsp = (GossipSubProtocol) node.getProtocol(gossipProtocolID);
-            BigInteger nodeId = gsp.getNodeId();
+            PulpProtocol ppprotocol = (PulpProtocol) node.getProtocol(gossipProtocolID);
+            BigInteger nodeId = ppprotocol.getNodeId();
 
             // Primary custody
-            gsp.custody1 = labelPrefix + labelNumber;
+            ppprotocol.custody1 = labelPrefix + labelNumber;
             if (labelPrefix.equals("row")) {
                 rowCustodyNodes.computeIfAbsent(labelNumber, k -> new ArrayList<>()).add(nodeId);
             } else {
@@ -281,7 +281,7 @@ public class CustomDistribution implements peersim.core.Control {
                 randomX = random.nextInt(dimension);
             } while (randomX == labelNumber);
 
-            gsp.custody2 = labelPrefix + randomX;
+            ppprotocol.custody2 = labelPrefix + randomX;
             if (labelPrefix.equals("row")) {
                 rowCustodyNodes.computeIfAbsent(randomX, k -> new ArrayList<>()).add(nodeId);
             } else {
@@ -289,7 +289,7 @@ public class CustomDistribution implements peersim.core.Control {
             }
 
             // Subscribe to the primary topic
-            subscribeNodeToTopic(gsp, node, topicNumber);
+            subscribeNodeToTopic(ppprotocol, node, topicNumber);
 
             // Subscribe to a secondary topic determined by randomX
             int secondaryTopicNumber = (randomX / Configuration.getInt("NUMBER_ROWS_OR_COLS_PER_TOPIC")) + 1;
@@ -306,7 +306,7 @@ public class CustomDistribution implements peersim.core.Control {
                     }
                 }
             }
-            subscribeNodeToTopic(gsp, node, secondaryTopicNumber);
+            subscribeNodeToTopic(ppprotocol, node, secondaryTopicNumber);
 
             assignedInTopic++;
 
@@ -324,27 +324,27 @@ public class CustomDistribution implements peersim.core.Control {
                 System.out.println(
                         "[CHUNK " + labelPrefix.toUpperCase() + "] Node=" + nodeId
                                 + ", T1=" + topicNumber + ", T2=" + secondaryTopicNumber
-                                + ", C1=" + gsp.custody1 + ", C2=" + gsp.custody2);
+                                + ", C1=" + ppprotocol.custody1 + ", C2=" + ppprotocol.custody2);
             }
         }
 
         return new ChunkResult(i, assignedInTopic, labelNumber);
     }
 
-    private void subscribeNodeToTopic(GossipSubProtocol gsp, Node node, int topicNumber) {
+    private void subscribeNodeToTopic(PulpProtocol ppprotocol, Node node, int topicNumber) {
         Topic topic = topics.get("Topic-" + topicNumber);
         if (topic == null) {
             return;
         }
-        if (!gsp.isSubscribedToTopic(topic)) {
-            gsp.subscribeTopic(topic);
-            gsp.localMesh.put(topic.topicID, new HashSet<>());
-            gsp.gossipMesh.put(topic.topicID, new HashSet<>());
+        if (!ppprotocol.isSubscribedToTopic(topic)) {
+            ppprotocol.subscribeTopic(topic);
+            ppprotocol.localMesh.put(topic.topicID, new HashSet<>());
+            ppprotocol.gossipMesh.put(topic.topicID, new HashSet<>());
             topic.addMember(node);
 
             if (isDEBUG) {
                 System.out.println(
-                        "[SUBSCRIBE] Node " + gsp.getNodeId() + " -> Topic-" + topicNumber);
+                        "[SUBSCRIBE] Node " + ppprotocol.getNodeId() + " -> Topic-" + topicNumber);
             }
         }
     }

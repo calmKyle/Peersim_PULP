@@ -1,5 +1,6 @@
 package peersim.PULP;
 
+import peersim.GossipSub.GossipScoringConfig;
 import peersim.cdsim.CDProtocol;
 import peersim.core.*;
 import peersim.config.*;
@@ -9,6 +10,8 @@ import peersim.PULP.Message.*;
 
 import java.math.BigInteger;
 import java.util.*;
+
+import static peersim.GossipSub.GossipScoringConfig.TOPIC_PARAMS;
 
 /**
  * Fastutil‑free PULP protocol that re‑uses peersim.PULP.Message.
@@ -36,6 +39,62 @@ public class PulpProtocol implements Protocol, CDProtocol {
 
     private long pullPeriod, nextPull, lastAdjust;
     private long usefulPulls = 0, uselessPulls = 0;
+
+    public BigInteger nodeId;
+    public void setNodeId(BigInteger tmp) {
+        this.nodeId = tmp;
+    }
+    public BigInteger getNodeId() {
+        return this.nodeId;
+    }
+
+    /*--------Heartbeat Systems---------*/
+    private HeartbeatManager heartbeatManager;
+    public void setHeartbeatManager(HeartbeatManager hm) {
+        this.heartbeatManager = hm;
+    }
+    
+    /*--------Scoring Systems---------*/
+    public double computeScore(PeerScoreInfo psi) {
+        long nowMs = CommonState.getTime();
+        double total = 0.0;
+
+        for (Map.Entry<String, PeerScoreInfo.TopicScores> e : psi.topicScoresMap.entrySet()) {
+            String t = e.getKey();
+            PeerScoreInfo.TopicScores ts = e.getValue();
+            GossipScoringConfig.TopicParam p = TOPIC_PARAMS.getOrDefault(t, GossipScoringConfig.DEFAULT_TOPIC_PARAM);
+
+            /* a) time-in-mesh in **seconds** */
+            double secs = (nowMs - psi.timeInMeshStart) / 1000.0;
+            double timeScore = p.timeInMeshWeight * Math.min(secs, p.timeInMeshCapSeconds);
+
+            /* first deliveries */
+            double first = p.firstMsgWeight *
+                    Math.min(ts.firstMessageDeliveries, p.firstMsgCap);
+
+            /* b) mesh deliveries reward / penalty around threshold */
+            double meshDelivered = Math.min(ts.meshMsgDelivered, p.meshDeliveriesCap);
+            double meshScore = (meshDelivered < p.meshDeliveriesThreshold)
+                    ? p.meshDeliveriesWeightUnder *
+                    (p.meshDeliveriesThreshold - meshDelivered)
+                    : p.meshDeliveriesWeightOver *
+                    (meshDelivered - p.meshDeliveriesThreshold);
+
+            /* invalid msgs */
+            double invalid = p.invalidMsgWeight * ts.invalidMessages;
+
+            total += p.topicWeight * (timeScore + first + meshScore + invalid);
+        }
+        psi.cachedScore = total;
+        return total;
+    }
+
+//    private double score(BigInteger p) {
+//        GossipTracer gt = gossipTracer.get(p);
+//        if (gt == null || gt.ihaveSeen == 0) return 1.0;   // no history → be fair
+//        return (double) gt.iwantSent / gt.ihaveSeen;       // 0 … 1
+//    }
+
 
     /* ---------- ctor ---------- */
     public PulpProtocol(String prefix) {
