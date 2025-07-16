@@ -1,6 +1,5 @@
 package peersim.PULP;
 
-import peersim.GossipSub.*;
 import peersim.config.Configuration;
 import peersim.core.*;
 
@@ -30,6 +29,11 @@ public class CustomDistribution implements Control {
     public  static final Map<BigInteger, Node>  networkNodes = new LinkedHashMap<>();
     public  static final Map<String,   Topic>   topics       = new LinkedHashMap<>(NUMBER_OF_TOPICS);
     public  static Node blockProposerNode;   // picked once at t = 0
+
+
+    public static Block block = new Block(
+            Configuration.getInt("NUMBER_OF_ROWS"),
+            Configuration.getInt("NUMBER_OF_COLUMNS"));
 
     private final String  prefix;
     private final boolean DEBUG = Configuration.getBoolean("DEBUG_GOSSIPSUB", false);
@@ -73,6 +77,9 @@ public class CustomDistribution implements Control {
             p.setBlockProposerNode(proposer);
             p.setMaliciousNode(R.nextDouble() < MALICIOUS_RATE);
 
+            if (proposer)
+                blockProposerNode = n;
+
             if (DEBUG)
                 System.out.printf("[CustomDistribution] idx=%d id=%s proposer=%b malicious=%b%n",
                         i, id.toString(16), proposer, p.isMaliciousNode());
@@ -102,13 +109,14 @@ public class CustomDistribution implements Control {
     private void subscribeAll() {
         for (Node n : networkNodes.values()) {
             PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+
             for (Topic t : topics.values()) {
                 if (!p.isSubscribedToTopic(t)) {
                     p.subscribeTopic(t);
                     p.localMesh .put(t.topicID, new HashSet<>());
                     p.gossipMesh.put(t.topicID, new HashSet<>());
-                    t.addMember(n);
                 }
+                t.addMember(n);
             }
         }
     }

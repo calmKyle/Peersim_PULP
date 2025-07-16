@@ -1,7 +1,6 @@
 package peersim.PULP;
 //*************************Same Class as Kademlia******
 
-import peersim.GossipSub.GossipSubProtocol;
 import peersim.config.Configuration;
 import peersim.core.Network;
 import peersim.transport.Transport;
@@ -30,8 +29,8 @@ public class StateBuilder implements peersim.core.Control {
     }
 
     // ______________________________________________________________________________________________
-    public final GossipSubProtocol get(int i) {
-        return ((GossipSubProtocol) (Network.get(i)).getProtocol(gossipsubid));
+    public final PulpProtocol get(int i) {
+        return ((PulpProtocol) (Network.get(i)).getProtocol(gossipsubid));
     }
 
     // ______________________________________________________________________________________________

@@ -1,6 +1,6 @@
 package peersim.PULP;
 
-import peersim.GossipSub.SimpleEvent;
+import peersim.PULP.SimpleEvent;
 import java.math.BigInteger;
 
 /**
@@ -12,10 +12,14 @@ import java.math.BigInteger;
  */
 public final class Message extends SimpleEvent {
 
+
+    /* ───────────── static id generator ────────── */
+    private static long ID_GEN = 0;
     /* ───────────── verb identifiers ───────────── */
     public static final int MSG_IHAVE = 1;   // carries trading-window only
     public static final int MSG_IWANT = 2;   // carries long[] of missing IDs
     public static final int MSG_DATA  = 3;   // carries byte[][] payload (+ TW)
+    public static final int MSG_BLOCK_PROPOSER = 4;
 
     /* ───────────── header fields ──────────────── */
     /** Monotonically increasing local sequence number (helps debugging). */
@@ -38,8 +42,16 @@ public final class Message extends SimpleEvent {
     /** Optional piggy-back field (used for trading-window on DATA). */
     private Object extra;
 
-    /* ───────────── static id generator ────────── */
-    private static long ID_GEN = 0;
+    protected String messageTopicID;
+
+    protected boolean isRow;
+
+    protected int rowOrColumnNumber;
+
+    protected int partNumber;
+
+    public long messageSendingTime;
+
 
     /* ───────────── constructors ───────────────── */
     /** Rarely used empty DATA frame. */
@@ -47,11 +59,37 @@ public final class Message extends SimpleEvent {
 
     public Message(int kind, Object body) { this(kind, body, 0); }
 
+    // Meta-data
+    public Message(long id, int messageType, boolean isRow, int rowOrColumnNumber, int partNo, long typeID) {
+        super(messageType);
+        this.id = id; // Set the id manually
+        this.body = "";
+        this.isRow = isRow;
+        this.rowOrColumnNumber = rowOrColumnNumber;
+        this.partNumber = partNo;
+        this.messageSendingTime = 0;
+        this.typeID = typeID;
+    }
+
+    public Message(int messageType, Object body, boolean isRow, int rowOrColumnNumber, int partNo, long typeID) {
+        super(messageType);
+        this.id = (ID_GEN++);
+        this.body = body;
+        this.isRow = isRow;
+        this.rowOrColumnNumber = rowOrColumnNumber;
+        this.partNumber = partNo;
+        this.typeID = typeID;
+    }
+
     public Message(int kind, Object body, long typeID) {
         super(kind);          // SimpleEvent remembers the kind
         this.id     = ID_GEN++;
         this.typeID = typeID;
         this.body   = body;
+    }
+
+    public Message(int messageType, boolean isRow, int RoworColNum, int partNo, long typeID) {
+        this(messageType, "", isRow, RoworColNum, partNo, typeID);
     }
 
     /* ───────────── helpers ────────────────────── */
@@ -73,6 +111,7 @@ public final class Message extends SimpleEvent {
     }
     private static String verb(int k){
         return k==MSG_IHAVE? "IHAVE" : k==MSG_IWANT? "IWANT" :
-                k==MSG_DATA ? "DATA"  : "UNK("+k+')';
+                k==MSG_DATA ? "DATA"  : k==MSG_BLOCK_PROPOSER? "BLOCK_PROPOSER"  :
+                        "UNK("+k+')';
     }
 }

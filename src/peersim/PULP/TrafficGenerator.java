@@ -1,8 +1,5 @@
 package peersim.PULP;
 
-import peersim.GossipSub.CustomDistribution;
-import peersim.GossipSub.GossipSubProtocol;
-import peersim.GossipSub.Message;
 import peersim.config.Configuration;
 import peersim.core.CommonState;
 import peersim.core.Control;
@@ -47,7 +44,7 @@ public class TrafficGenerator implements Control {
         Message m = new Message(4,"You are the block producer. Start sending the data to all validator nodes in the topic",false,-1,-1,-1);
         m.timestamp = CommonState.getTime();
 
-        m.dest = ((GossipSubProtocol) (peersim.GossipSub.CustomDistribution.blockProposerNode.getProtocol(pid))).nodeId;
+        m.dest = ((PulpProtocol) (peersim.PULP.CustomDistribution.blockProposerNode.getProtocol(pid))).getNodeId();
         return m;
     }
 

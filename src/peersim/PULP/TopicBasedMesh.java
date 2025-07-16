@@ -1,8 +1,9 @@
-package peersim.GossipSub;
+package peersim.PULP;
 
 import peersim.config.Configuration;
 import peersim.core.CommonState;
 import peersim.core.Node;
+
 import java.math.BigInteger;
 import java.util.*;
 
@@ -22,27 +23,27 @@ public class TopicBasedMesh {
 
         for (Map.Entry<String, Topic> topicEntry : CustomDistribution.topics.entrySet()) {
             Topic curTopic = topicEntry.getValue();
-            if (curTopic.topicMembers.size() <= 1) {
+            if (curTopic.getMembers().size() <= 1) {
                 continue; // No need to form a network with only one or no member.
             }
 
             Set<BigInteger> topicMemberSet = new HashSet<>();
-            List<Node> topicNodes = new ArrayList<>(curTopic.topicMembers);
+            List<Node> topicNodes = new ArrayList<>(curTopic.getMembers());
             Collections.shuffle(topicNodes, CommonState.r); // Randomize peer selection
 
             // Assign members to the topic
-            for (Node node : curTopic.topicMembers) {
-                GossipSubProtocol curNode = (GossipSubProtocol) node.getProtocol(gossipProtocolID);
-                topicMemberSet.add(curNode.nodeId);
+            for (Node node : curTopic.getMembers()) {
+                PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
+                topicMemberSet.add(curNode.getNodeId());
                 curNode.setTopicMembersList(curTopic.topicID, topicMemberSet);
 
-                curNode.localMesh.putIfAbsent(curTopic.topicID, new HashSet<>());
+                curNode.meshPeersByTopic.putIfAbsent(curTopic.topicID, new HashSet<>());
                 curNode.gossipMesh.putIfAbsent(curTopic.topicID, new HashSet<>());
             }
 
             // Form initial mesh connections
             for (Node node : topicNodes) {
-                GossipSubProtocol curNode = (GossipSubProtocol) node.getProtocol(gossipProtocolID);
+                PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
                 connectPeers(curNode, topicNodes, curTopic.topicID);
             }
         }
@@ -51,25 +52,25 @@ public class TopicBasedMesh {
     /**
      * Connects peers within a topic based on GossipSub mesh constraints.
      */
-    private void connectPeers(GossipSubProtocol node, List<Node> topicNodes, String topicID) {
+    private void connectPeers(PulpProtocol node, List<Node> topicNodes, String topicID) {
         List<Node> shuffledPeers = new ArrayList<>(topicNodes);
         Collections.shuffle(shuffledPeers,CommonState.r); // Ensure random connections
 
         for (Node peerNode : shuffledPeers) {
-            if (node.localMesh.get(topicID).size() >= node.degree) {
+            if (node.meshPeersByTopic.get(topicID).size() >= node.fanout) {
                 break; // Stop if we've reached the desired number of peers
             }
 
-            GossipSubProtocol peerProtocol = (GossipSubProtocol) peerNode.getProtocol(gossipProtocolID);
-            if (peerProtocol.localMesh.get(topicID).size() >= peerProtocol.degree) {
+            PulpProtocol peerProtocol = (PulpProtocol) peerNode.getProtocol(gossipProtocolID);
+            if (peerProtocol.meshPeersByTopic.get(topicID).size() >= peerProtocol.fanout) {
                 continue; // Skip if the peer has reached its limit
             }
 
-            if (!node.nodeId.equals(peerProtocol.nodeId) &&
-                    !node.localMesh.get(topicID).contains(peerProtocol.nodeId)) {
+            if (!node.getNodeId().equals(peerProtocol.getNodeId()) &&
+                    !node.meshPeersByTopic.get(topicID).contains(peerProtocol.getNodeId())) {
                 // Establish bi-directional connection
-                node.localMesh.get(topicID).add(peerProtocol.nodeId);
-                peerProtocol.localMesh.get(topicID).add(node.nodeId);
+                node.meshPeersByTopic.get(topicID).add(peerProtocol.getNodeId());
+                peerProtocol.meshPeersByTopic.get(topicID).add(node.getNodeId());
             }
         }
     }
@@ -77,20 +78,20 @@ public class TopicBasedMesh {
     /**
      * Adds more peers to maintain the required mesh size.
      */
-    public void addMorePeers(GossipSubProtocol node, String topicID, int count) {
+    public void addMorePeers(PulpProtocol node, String topicID, int count) {
         Topic topic = CustomDistribution.topics.get(topicID);
-        List<Node> potentialPeers = new ArrayList<>(topic.topicMembers);
+        List<Node> potentialPeers = new ArrayList<>(topic.getMembers());
         Collections.shuffle(potentialPeers);
 
         for (Node newPeer : potentialPeers) {
             if (count <= 0)
                 break;
 
-            GossipSubProtocol peerNode = (GossipSubProtocol) newPeer.getProtocol(gossipProtocolID);
-            if (!peerNode.localMesh.get(topicID).contains(node.nodeId)) {
+            PulpProtocol peerNode = (PulpProtocol) newPeer.getProtocol(gossipProtocolID);
+            if (!peerNode.meshPeersByTopic.get(topicID).contains(node.getNodeId())) {
                 // Establish bi-directional connection
-                peerNode.localMesh.get(topicID).add(node.nodeId);
-                node.localMesh.get(topicID).add(peerNode.nodeId);
+                peerNode.meshPeersByTopic.get(topicID).add(node.getNodeId());
+                node.meshPeersByTopic.get(topicID).add(peerNode.getNodeId());
                 count--;
             }
         }
@@ -99,8 +100,8 @@ public class TopicBasedMesh {
     /**
      * Removes excess peers when a node's mesh size exceeds its degree.
      */
-    public void removeExcessPeers(GossipSubProtocol node, String topicID, int count) {
-        Iterator<BigInteger> iterator = node.localMesh.get(topicID).iterator();
+    public void removeExcessPeers(PulpProtocol node, String topicID, int count) {
+        Iterator<BigInteger> iterator = node.meshPeersByTopic.get(topicID).iterator();
         while (iterator.hasNext() && count > 0) {
             iterator.next();
             iterator.remove();
