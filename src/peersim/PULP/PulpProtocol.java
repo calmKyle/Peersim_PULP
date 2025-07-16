@@ -6,6 +6,7 @@ import peersim.transport.Transport;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Vanilla PULP implementation: push (IHAVE) + adaptive pull (IWANT/DATA)
@@ -66,6 +67,15 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol {
     }
 
     /* ------------------------------------------------------ NodeType fields */
+    /* ==============  Block-producer state  ============== */
+            /** Global (simulation-wide) monotonically increasing content-id generator. */
+            private static final AtomicLong CID_GEN = new AtomicLong();
+
+        /** Interval between blocks (ms).  Set in your .ini via `produceInt`; default 10 000 ms. */
+        private final long produceInt = Configuration.getLong("produceInt", 10_000);
+
+        /** Timestamp when this node should mint the *next* block. */
+        private long nextProduce = Long.MAX_VALUE;   // stays MAX on non-proposers
     // Normal nodes flag
     private boolean isBlockProposerNode = false;
     private boolean isValidatorNode = true;
@@ -79,6 +89,9 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol {
 
     public void setBlockProposerNode(boolean isBlockProposerNode) {
         this.isBlockProposerNode = isBlockProposerNode;
+            if (isBlockProposerNode) {
+                    nextProduce = CommonState.getTime() + produceInt;
+                }
     }
 
     public boolean isValidatorNode() {
@@ -133,8 +146,23 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol {
     @Override public void nextCycle(Node n,int pid){
         long now = CommonState.getTime();
 
+            /* -- block producer fires ------------------------------------- */
+                    if (isBlockProposerNode && now >= nextProduce) {
+                    produceBlock(n, pid);          // helper defined below
+                    nextProduce += produceInt;
+                }
+
         if(now>=nextPull)  { sendIWANT(n,pid);                nextPull=now+pullPeriod; }
         if(now-lastAdjust>=adjustInt){ adjustPullPeriod();     lastAdjust=now;          }
+    }
+
+    /* ------------------------------------------------ produce one new block */
+    private void produceBlock(Node self, int pid) {
+        long   cid     = CID_GEN.incrementAndGet();           // fresh global id
+        byte[] payload = ("blk#" + cid).getBytes();           // trivial body – replace at will
+
+        addToLocal(cid, payload);                             // store + enter trading window
+        fanoutIHAVE(self, pid, cid, ttl);                     // seed with normal push wave
     }
 
     /* =================================================== event handler */
