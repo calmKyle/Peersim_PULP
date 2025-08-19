@@ -1,114 +1,82 @@
 package peersim.PULP;
 
-import peersim.core.*;
-import peersim.config.*;
-import peersim.cdsim.CDProtocol;
-import java.math.BigInteger;
-import java.util.*;
+import peersim.config.Configuration;
+import peersim.core.CommonState;
+import peersim.core.Control;
+import peersim.core.Network;
+import peersim.core.Node;
+import peersim.edsim.EDSimulator;
 
 /**
- * <h1>HeartbeatManager</h1>
- * Lightweight, dependency‑free liveness tracker that piggy‑backs on the
- * traffic the Pulp protocol already exchanges (Cyclon shuffles +
- * IWANT/IHAVE/DATA pulls).  Every time a node sees any valid Pulp
- * message from a peer it should call {@link #notifyContact} so we can
- * stamp the time of last activity.
- * <p>
- * A peer is <em>suspected dead</em> if no packet has been observed for
- * <code>timeout</code> milliseconds – by default three times
- * <em>τ<sub>pull,max</sub></em> (3 × 30 s = 90 s), which is conservative but
- * matches the paper’s evaluation setup.
- * </p>
- * <p>
- * The class is a stand‑alone {@link CDProtocol}.  You can attach it to
- * every PeerSim node exactly like any other protocol and hand a
- * reference to your {@code PulpProtocol} implementation via the setter
- * that is already present there:
- * </p>
- * <pre>
- *  HeartbeatManager hb = (HeartbeatManager) n.getProtocol(hbPid);
- *  ((PulpProtocol) n.getProtocol(pulpPid)).setHeartbeatManager(hb);
- * </pre>
- * <p>
- * Then, inside <em>PulpProtocol</em> you sprinkle a single line
- * <code>heartbeatManager.notifyContact(peerId);</code> in the following
- * spots:
- * <ul>
- *   <li>right before you send a message (outbound contact),</li>
- *   <li>in <code>handlePush</code>, <code>handlePull</code> and
- *       <code>handleReply</code> once you have verified the sender.</li>
- * </ul>
- * That’s it – no extra network traffic, no timers to tune.
+ * HeartbeatManager
  *
- * @author ChatGPT
+ * Drives PULP phases by posting per-slot phase events to every node.
+ * This is a global Control; it MUST be scheduled in the config (from/step/until or step only).
+ *
+ * Config (example):
+ *
+ *   control.heartbeat                   peersim.PULP.HeartbeatManager
+ *   control.heartbeat.order             1
+ *   control.heartbeat.from              0
+ *   control.heartbeat.step              500
+ *   control.heartbeat.until             END        # or a concrete time (e.g., 5000)
+ *   control.heartbeat.pulp              pulp       # protocol name (maps to protocol.pulp ...)
+ *   control.heartbeat.seedWindowLen     150
+ *   control.heartbeat.jitter            5
+ *
+ * Notes:
+ * - You can also use "control.heartbeat.protocol pulp" instead of ".pulp".
+ * - Execute() returns false so it keeps running per the schedule.
  */
-public class HeartbeatManager implements Protocol, CDProtocol {
+public final class HeartbeatManager implements Control {
 
-    /* --- configuration keys --- */
-    private static final String PAR_TIMEOUT = "timeout"; // milliseconds
+    private static final String PAR_PULP   = "3pulp";            // alt: "protocol"
+    private static final String PAR_PROTO  = "protocol";        // fallback
+    private static final String PAR_SLOT   = "step";            // slot length usually matches scheduler step
+    private static final String PAR_SEED   = "seedWindowLen";
+    private static final String PAR_JITTER = "jitter";
 
-    /* --- immutable parameters --- */
-    /** Inactivity threshold before a peer is suspected failed. */
-    private final long timeout;
-
-    /* --- per‑node runtime state --- */
-    private final Map<BigInteger, Long> lastSeen = new HashMap<>();
-
-    /* ------------------------------------------------------------------ */
-    /*  construction / cloning                                            */
-    /* ------------------------------------------------------------------ */
+    private final int  pulpPid;
+    private final long seedLen;
+    private final long jitter;
+    private long slotNo = 0;
 
     public HeartbeatManager(String prefix) {
-        // default: 3 × τ_pull,max = 90 s if not specified
-        timeout = Configuration.getLong(prefix + '.' + PAR_TIMEOUT, 90_000);
+        // Resolve protocol pid robustly
+        if (Configuration.contains(prefix + "." + PAR_PULP)) {
+            this.pulpPid = Configuration.getPid(prefix + "." + PAR_PULP);
+        } else {
+            this.pulpPid = Configuration.getPid(prefix + "." + PAR_PROTO);
+        }
+        // Seed window and optional jitter
+        this.seedLen = Configuration.getLong(prefix + "." + PAR_SEED, 150);
+        this.jitter  = Configuration.getLong(prefix + "." + PAR_JITTER, 5);
     }
 
     @Override
-    public Object clone() {
-        try {
-            HeartbeatManager cp = (HeartbeatManager) super.clone();
-            cp.lastSeen.putAll(this.lastSeen);
-            return cp;
-        } catch (CloneNotSupportedException e) {
-            throw new AssertionError(e);
+    public boolean execute() {
+        final long now = CommonState.getTime();
+        // Debug banner so you can SEE it runs:
+        System.out.printf("[HEARTBEAT] t=%d slot=%d seedLen=%d%n", now, slotNo, seedLen);
+
+        for (int i = 0; i < Network.size(); i++) {
+            Node n = Network.get(i);
+            long j1 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
+            long j2 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
+
+            // Start short push window
+            EDSimulator.add(j1,
+                    new SimpleEvent(SimpleEvent.EVT_SEED, slotNo),
+                    n, pulpPid);
+
+            // Switch to pull window after seedLen
+            EDSimulator.add(seedLen + j2,
+                    new SimpleEvent(SimpleEvent.EVT_SAMPLE, slotNo),
+                    n, pulpPid);
         }
-    }
 
-    /* ------------------------------------------------------------------ */
-    /*  Public API used by PulpProtocol                                    */
-    /* ------------------------------------------------------------------ */
-
-    /** Record that we have just <em>communicated with</em> {@code peerId}. */
-    public void notifyContact(BigInteger peerId) {
-        lastSeen.put(peerId, CommonState.getTime());
-    }
-
-    /** @return {@code true} if {@code peerId} has been heard from within
-     *         the timeout window. */
-    public boolean isAlive(BigInteger peerId) {
-        Long t = lastSeen.get(peerId);
-        return t != null && (CommonState.getTime() - t) < timeout;
-    }
-
-    /** The current set of peers that have <em>timed‑out</em> (read‑only). */
-    public Set<BigInteger> suspected() {
-        long now = CommonState.getTime();
-        Set<BigInteger> dead = new HashSet<>();
-        for (var e : lastSeen.entrySet()) {
-            if (now - e.getValue() >= timeout) dead.add(e.getKey());
-        }
-        return Collections.unmodifiableSet(dead);
-    }
-
-    /* ------------------------------------------------------------------ */
-    /*  Periodic housekeeping: purge very old entries so the map doesn’t   */
-    /*  grow forever (runs once per cycle).                                */
-    /* ------------------------------------------------------------------ */
-
-    @Override
-    public void nextCycle(Node n, int pid) {
-        long now = CommonState.getTime();
-        // remove entries that have been dead for > 2 × timeout
-        lastSeen.entrySet().removeIf(e -> now - e.getValue() >= 2 * timeout);
+        slotNo++;
+        // Keep running per scheduler
+        return false;
     }
 }

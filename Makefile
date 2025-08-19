@@ -19,6 +19,9 @@ rungossip:
 PANDAS_Gossip:
 	java -Xmx48000m -Xms2000m -cp  $(LIB_JARS):classes peersim.Simulator GossipConfig.cfg
 
+PULP_Gossip:
+	java -Xmx48000m -Xms2000m -cp  $(LIB_JARS):classes peersim.Simulator Config/Pulp.cfg
+
 all: compile doc run
 
 clean:

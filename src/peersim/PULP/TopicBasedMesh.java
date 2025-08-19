@@ -19,7 +19,7 @@ public class TopicBasedMesh {
      * Creates a structured GossipSub mesh for each topic.
      */
     public void createTopicMesh() {
-        System.out.println("Initializing GossipSub mesh for topics...");
+        System.out.println("Initializing PULP mesh for topics...");
 
         for (Map.Entry<String, Topic> topicEntry : CustomDistribution.topics.entrySet()) {
             Topic curTopic = topicEntry.getValue();

@@ -22,7 +22,6 @@ public class CustomDistribution implements Control {
 
     /* ------------------------------ state --------------------------------- */
     private final int gossipPID;
-    private final int hbPID;
     private final UniformRandomGenerator idGen = new UniformRandomGenerator(160, CommonState.r);
     private static final Random R = CommonState.r;
 
@@ -42,7 +41,6 @@ public class CustomDistribution implements Control {
     public CustomDistribution(String prefix) {
         this.prefix    = prefix;
         this.gossipPID = Configuration.getPid(prefix+'.'+PAR_PROT);
-        this.hbPID     = Configuration.getPid(prefix+'.'+PAR_HB);
     }
 
 
@@ -59,17 +57,8 @@ public class CustomDistribution implements Control {
             BigInteger id  = idGen.generate();
             PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
 
-            /* 2.1 give it a stable NodeId */
             p.setNodeId(id);
 
-            /* 2.2 plug in its pre-instantiated HeartbeatManager */
-            HeartbeatManager hb = (HeartbeatManager) n.getProtocol(hbPID);
-            if (hb == null)
-                throw new IllegalStateException("HeartbeatManager protocol not found; check your .ini");
-
-            p.setHeartbeatManager(hb);
-
-            /* 2.3 remember the node for later look-ups */
             networkNodes.put(id, n);
 
             /* 2.4 roles */

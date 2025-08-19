@@ -13,12 +13,23 @@ public class SimpleEvent
     /**
      * The identifier of the type of the event.
      */
+
+    public static final int EVT_SEED   = 101;
+    public static final int EVT_SAMPLE = 102;
+
     protected int type;
+
+    protected long slot;
+
 
     public long timestamp;
 
     public SimpleEvent() {
         this.timestamp = CommonState.getTime();
+    }
+    public SimpleEvent(int kind, long slot) {
+        this.type = kind;
+        this.slot = slot;
     }
 
     /**
@@ -40,5 +51,9 @@ public class SimpleEvent
     public int getType() {
         return this.type;
     }
+    public long getSlot() {
+        return this.slot;
+    }
+
 
 }

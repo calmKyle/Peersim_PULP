@@ -3,6 +3,8 @@ package peersim.PULP;
 
 import peersim.config.Configuration;
 import peersim.core.Network;
+import peersim.core.Node;
+import peersim.edsim.EDSimulator;
 import peersim.transport.Transport;
 
 /**
@@ -19,18 +21,19 @@ public class StateBuilder implements peersim.core.Control {
     private static final String PAR_TRANSPORT = "transport";
 
     private String prefix;
-    private int gossipsubid;
+    private int pulpID;
     private int transportid;
+
 
     public StateBuilder(String prefix) {
         this.prefix = prefix;
-        gossipsubid = Configuration.getPid(this.prefix + "." + PAR_PROT);
+        pulpID = Configuration.getPid(this.prefix + "." + PAR_PROT);
         transportid = Configuration.getPid(this.prefix + "." + PAR_TRANSPORT);
     }
 
     // ______________________________________________________________________________________________
     public final PulpProtocol get(int i) {
-        return ((PulpProtocol) (Network.get(i)).getProtocol(gossipsubid));
+        return ((PulpProtocol) (Network.get(i)).getProtocol(pulpID));
     }
 
     // ______________________________________________________________________________________________
@@ -43,21 +46,19 @@ public class StateBuilder implements peersim.core.Control {
         System.out.println(o);
     }
 
+
+
     // ______________________________________________________________________________________________
     public boolean execute() {
 
         // Sort the network by nodeId (Ascending)
-//        Network.sort(new Comparator<Node>() {
-//
-//            public int compare(Node o1, Node o2) {
-//                Node n1 = (Node) o1;
-//                Node n2 = (Node) o2;
-//                GossipSubProtocol p1 = (GossipSubProtocol) (n1.getProtocol(gossipsubid));
-//                GossipSubProtocol p2 = (GossipSubProtocol) (n2.getProtocol(gossipsubid));
-//                return Util.put0(p1.nodeId).compareTo(Util.put0(p2.nodeId));
-//            }
-//
-//        });
+
+//        Node proposer = CustomDistribution.blockProposerNode;
+//        int pid = pulpID;
+//        EDSimulator.add(0,
+//                new SimpleEvent(PulpProtocol.EVT_SEED),   proposer, pid);
+//        EDSimulator.add(PulpProtocol.HALF_SLOT_MS,
+//                new SimpleEvent(PulpProtocol.EVT_SAMPLE), proposer, pid);
 
         return false;
     }
