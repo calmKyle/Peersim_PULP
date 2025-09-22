@@ -11,6 +11,9 @@ public class TopicBasedMesh {
     private static final String PAR_PROT = "protocol";
     private final int gossipProtocolID;
 
+    private static final boolean FULL_TOPIC_CLIQUE =
+            Configuration.getBoolean("FULL_TOPIC_CONNECT", true);
+
     public TopicBasedMesh(String prefix) {
         this.gossipProtocolID = Configuration.getPid(prefix + "." + PAR_PROT);
     }
@@ -19,35 +22,69 @@ public class TopicBasedMesh {
      * Creates a structured GossipSub mesh for each topic.
      */
     public void createTopicMesh() {
-        System.out.println("Initializing PULP mesh for topics...");
-
-        for (Map.Entry<String, Topic> topicEntry : CustomDistribution.topics.entrySet()) {
-            Topic curTopic = topicEntry.getValue();
-            if (curTopic.getMembers().size() <= 1) {
-                continue; // No need to form a network with only one or no member.
-            }
-
-            Set<BigInteger> topicMemberSet = new HashSet<>();
+        for (Topic curTopic : CustomDistribution.topics.values()) {
             List<Node> topicNodes = new ArrayList<>(curTopic.getMembers());
-            Collections.shuffle(topicNodes, CommonState.r); // Randomize peer selection
+            if (topicNodes.isEmpty()) continue;
 
-            // Assign members to the topic
-            for (Node node : curTopic.getMembers()) {
+            // Ensure everyone has maps
+            for (Node node : topicNodes) {
                 PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
-                topicMemberSet.add(curNode.getNodeId());
-                curNode.setTopicMembersList(curTopic.topicID, topicMemberSet);
-
                 curNode.meshPeersByTopic.putIfAbsent(curTopic.topicID, new HashSet<>());
                 curNode.gossipMesh.putIfAbsent(curTopic.topicID, new HashSet<>());
             }
 
-            // Form initial mesh connections
-            for (Node node : topicNodes) {
-                PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
-                connectPeers(curNode, topicNodes, curTopic.topicID);
+            if (FULL_TOPIC_CLIQUE) {
+                // Connect all pairs
+                for (int i = 0; i < topicNodes.size(); i++) {
+                    PulpProtocol a = (PulpProtocol) topicNodes.get(i).getProtocol(gossipProtocolID);
+                    for (int j = i + 1; j < topicNodes.size(); j++) {
+                        PulpProtocol b = (PulpProtocol) topicNodes.get(j).getProtocol(gossipProtocolID);
+                        a.meshPeersByTopic.get(curTopic.topicID).add(b.getNodeId());
+                        b.meshPeersByTopic.get(curTopic.topicID).add(a.getNodeId());
+                        // Mirror into gossipMesh if you also use it in routing
+                        a.gossipMesh.get(curTopic.topicID).add(b.getNodeId());
+                        b.gossipMesh.get(curTopic.topicID).add(a.getNodeId());
+                    }
+                }
+            } else {
+                // Old behavior: partial mesh up to fanout
+                for (Node node : topicNodes) {
+                    PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
+                    connectPeers(curNode, topicNodes, curTopic.topicID);
+                }
             }
         }
     }
+//    public void createTopicMesh() {
+//        System.out.println("Initializing PULP mesh for topics...");
+//
+//        for (Map.Entry<String, Topic> topicEntry : CustomDistribution.topics.entrySet()) {
+//            Topic curTopic = topicEntry.getValue();
+//            if (curTopic.getMembers().size() <= 1) {
+//                continue; // No need to form a network with only one or no member.
+//            }
+//
+//            Set<BigInteger> topicMemberSet = new HashSet<>();
+//            List<Node> topicNodes = new ArrayList<>(curTopic.getMembers());
+//            Collections.shuffle(topicNodes, CommonState.r); // Randomize peer selection
+//
+//            // Assign members to the topic
+//            for (Node node : curTopic.getMembers()) {
+//                PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
+//                topicMemberSet.add(curNode.getNodeId());
+//                curNode.setTopicMembersList(curTopic.topicID, topicMemberSet);
+//
+//                curNode.meshPeersByTopic.putIfAbsent(curTopic.topicID, new HashSet<>());
+//                curNode.gossipMesh.putIfAbsent(curTopic.topicID, new HashSet<>());
+//            }
+//
+//            // Form initial mesh connections
+//            for (Node node : topicNodes) {
+//                PulpProtocol curNode = (PulpProtocol) node.getProtocol(gossipProtocolID);
+//                connectPeers(curNode, topicNodes, curTopic.topicID);
+//            }
+//        }
+//    }
 
     /**
      * Connects peers within a topic based on GossipSub mesh constraints.

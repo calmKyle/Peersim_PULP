@@ -19,6 +19,7 @@ public class CustomDistribution implements Control {
     /* ------------------------------ params -------------------------------- */
     private static final int     NUMBER_OF_TOPICS = Configuration.getInt ("NUMBER_OF_TOPICS", 1);
     private static final double  MALICIOUS_RATE   = Configuration.getDouble("MALICIOUS_RATE", 0.05);
+    final int rcCfg = Configuration.getInt("NUMBER_OF_ROWS_AND_COLS_IN_A_TOPIC", 2);
 
     /* ------------------------------ state --------------------------------- */
     private final int gossipPID;
@@ -66,8 +67,9 @@ public class CustomDistribution implements Control {
             p.setBlockProposerNode(proposer);
             p.setMaliciousNode(R.nextDouble() < MALICIOUS_RATE);
 
-            if (proposer)
+            if (proposer) {
                 blockProposerNode = n;
+            }
 
             if (DEBUG)
                 System.out.printf("[CustomDistribution] idx=%d id=%s proposer=%b malicious=%b%n",
@@ -88,25 +90,100 @@ public class CustomDistribution implements Control {
     }
 
     /* --------------------------- helpers ---------------------------------- */
+//    private void initTopics() {
+//        for (int i = 1; i <= NUMBER_OF_TOPICS; i++) {
+//            Topic t = new Topic("Topic-" + i);
+//            topics.put(t.topicID, t);
+//        }
+//    }
+
     private void initTopics() {
-        for (int i = 1; i <= NUMBER_OF_TOPICS; i++) {
+        int n   = Network.size();
+        int per = Configuration.getInt("NUMBER_OF_VALIDATORS_PER_TOPIC", 64);
+//        int topicsWanted = Math.max(1, (int)Math.ceil(n / (double) per));
+        int topicsWanted = NUMBER_OF_TOPICS;
+        for (int i = 1; i <= topicsWanted; i++) {
             Topic t = new Topic("Topic-" + i);
             topics.put(t.topicID, t);
         }
     }
 
-    private void subscribeAll() {
-        for (Node n : networkNodes.values()) {
-            PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
 
-            for (Topic t : topics.values()) {
+    // CustomDistribution.java
+    private void subscribeAll() {
+        final int targetPerTopic =
+                Configuration.getInt("NUMBER_OF_VALIDATORS_PER_TOPIC", 64);
+
+        // deterministic order for reproducibility
+        List<Node> all = new ArrayList<>(networkNodes.values());
+        // (optional) shuffle for random groupings
+        Collections.shuffle(all, CommonState.r);
+
+        int idx = 0;
+        for (Topic t : topics.values()) {
+            int assigned = 0;
+            while (assigned < targetPerTopic && !all.isEmpty()) {
+                Node n = all.get(idx % all.size());
+                idx++; assigned++;
+
+                PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+
                 if (!p.isSubscribedToTopic(t)) {
                     p.subscribeTopic(t);
-                    p.localMesh .put(t.topicID, new HashSet<>());
-                    p.gossipMesh.put(t.topicID, new HashSet<>());
+                    p.localMesh .putIfAbsent(t.topicID, new HashSet<>());
+                    p.gossipMesh.putIfAbsent(t.topicID, new HashSet<>());
                 }
                 t.addMember(n);
             }
         }
+
+        // If NETWORK_SIZE > topics * targetPerTopic, assign leftovers round-robin
+        int membersTotal = topics.values().stream().mapToInt(tp -> tp.getMembers().size()).sum();
+        if (membersTotal < Network.size()) {
+//            Iterator<Topic> ring = Iterators.cycle(topics.values());
+            for (Node n : networkNodes.values()) {
+                boolean alreadyInSome = false;
+                for (Topic t : topics.values()) {
+                    if (t.getMembers().contains(n)) { alreadyInSome = true; break; }
+                }
+                if (!alreadyInSome) {
+                    PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+                    for (Topic t : topics.values()) {
+                        if (!p.isSubscribedToTopic(t)) {
+                            p.subscribeTopic(t);
+                            p.localMesh .put(t.topicID, new HashSet<>());
+                            p.gossipMesh.put(t.topicID, new HashSet<>());
+                        }
+                        t.addMember(n);
+                    }
+                }
+//                if (!alreadyInSome && ring.hasNext()) {
+//                    Topic t = ring.next();
+//                    PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+//                    p.subscribeTopic(t);
+//                    p.localMesh .putIfAbsent(t.topicID, new HashSet<>());
+//                    p.gossipMesh.putIfAbsent(t.topicID, new HashSet<>());
+//                    t.addMember(n);
+//                }
+            }
+        }
     }
+
+
+//    private void subscribeAll() {
+//        for (Node n : networkNodes.values()) {
+//            PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+//
+//            for (Topic t : topics.values()) {
+//                if (!p.isSubscribedToTopic(t)) {
+//                    p.subscribeTopic(t);
+//                    p.localMesh .put(t.topicID, new HashSet<>());
+//                    p.gossipMesh.put(t.topicID, new HashSet<>());
+//                }
+//                t.addMember(n);
+//            }
+//        }
+//    }
+
+
 }

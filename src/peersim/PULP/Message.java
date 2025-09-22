@@ -5,7 +5,7 @@ import java.math.BigInteger;
 
 /**
  * Single message type for the three PULP verbs:
- *   IHAVE (push), IWANT (pull request), DATA (pull reply).
+ * IHAVE (push), IWANT (pull request), DATA (pull reply).
  *
  * The one-size-fits-all header keeps the code path identical for every packet
  * while still exposing the fields the protocol actually uses.

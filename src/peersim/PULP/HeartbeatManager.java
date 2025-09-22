@@ -40,6 +40,8 @@ public final class HeartbeatManager implements Control {
     private final long seedLen;
     private final long jitter;
     private long slotNo = 0;
+    private long lastPostedSlot = -1;
+
 
     public HeartbeatManager(String prefix) {
         // Resolve protocol pid robustly
@@ -59,10 +61,18 @@ public final class HeartbeatManager implements Control {
         // Debug banner so you can SEE it runs:
         System.out.printf("[HEARTBEAT] t=%d slot=%d seedLen=%d%n", now, slotNo, seedLen);
 
+        long slotNo = now / seedLen;
+        if (slotNo == lastPostedSlot) {
+            return false; // already posted for this slot
+        }
+        lastPostedSlot = slotNo;
+
         for (int i = 0; i < Network.size(); i++) {
             Node n = Network.get(i);
-            long j1 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
-            long j2 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
+//            long j1 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
+//            long j2 = (jitter > 0) ? Math.abs(CommonState.r.nextLong() % (jitter + 1)) : 0;
+            long j1 = CommonState.r.nextInt(Math.max(1, (int) seedLen / 3));
+            long j2 = CommonState.r.nextInt(Math.max(1, (int) seedLen / 3));
 
             // Start short push window
             EDSimulator.add(j1,
