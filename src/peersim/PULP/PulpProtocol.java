@@ -12,7 +12,9 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static peersim.PULP.CustomDistribution.block;
 
@@ -93,28 +95,34 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
     private final        BitSet blockRecipients  = new BitSet();   // per-block
     private int newCustodiansThisBlock;
 
+    // =================================== ANALYTICS & LOGGING ==================================
+    // Add these fields to track bandwidth usage for the observer.
+    public long bytesRx = 0;
+    public long bytesTx = 0;
 
-    // ---- Per-shard first-arrival times (for observer) ----
+    // Add these public getter methods for the observer.
+    public long getBytesRx() { return bytesRx; }
+    public long getBytesTx() { return bytesTx; }
+
+    // Make sure these fields and getters are present
     public Map<Long, Long> sampleArrivalTimeById = new HashMap<>();
-    public Map<Long, Long> seedArrivalTimeById   = new HashMap<>();
-    public Map<Long, Long> getSampleArrivalTimeById(){ return sampleArrivalTimeById; }
-    public Map<Long, Long> getSeedArrivalTimeById(){ return seedArrivalTimeById; }
+    public Map<Long, Long> seedArrivalTimeById = new HashMap<>();
+    public Map<Long, Long> getSampleArrivalTimeById() { return sampleArrivalTimeById; }
+    public Map<Long, Long> getSeedArrivalTimeById() { return seedArrivalTimeById; }
 
-
-
-    // ---- Observer-visible logs ----
     public List<Long> seedPartArrivalTimes = new ArrayList<>();
-    public List<Long> seedPartRTTTimes     = new ArrayList<>();
-    public List<Long> sampleArrivalTimes   = new ArrayList<>();
-    public List<Long> sampleRTTTimes       = new ArrayList<>();
-    public List<Long> receivedShardIds     = new ArrayList<>();
-    private Map<Long, Long> iwantSentAt    = new HashMap<>();
+    public List<Long> seedPartRTTTimes = new ArrayList<>();
+    public List<Long> sampleArrivalTimes = new ArrayList<>();
+    public List<Long> sampleRTTTimes = new ArrayList<>();
+    public List<Long> receivedShardIds = new ArrayList<>();
+    private Map<Long, Long> iwantSentAt = new HashMap<>();
 
-    public List<Long> getSeedPartArrivalTimes(){ return seedPartArrivalTimes; }
-    public List<Long> getSeedPartRTTTimes(){ return seedPartRTTTimes; }
-    public List<Long> getSampleArrivalTimes(){ return sampleArrivalTimes; }
-    public List<Long> getSampleRTTTimes(){ return sampleRTTTimes; }
-    public List<Long> getReceivedShardIds(){ return receivedShardIds; }
+    public List<Long> getSeedPartArrivalTimes() { return seedPartArrivalTimes; }
+    public List<Long> getSeedPartRTTTimes() { return seedPartRTTTimes; }
+    public List<Long> getSampleArrivalTimes() { return sampleArrivalTimes; }
+    public List<Long> getSampleRTTTimes() { return sampleRTTTimes; }
+
+
 
 
     /* ------------------------------------------------------Cache */
@@ -286,7 +294,30 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
 //    }
 
     /* ===================================================== active cycle */
-    @Override public void nextCycle(Node n,int pid){
+//    @Override public void nextCycle(Node n,int pid){
+//        long now = CommonState.getTime();
+//
+//        if (isBlockProposerNode && now >= nextProduce) {
+//            produceBlock(n, pid);
+//            nextProduce += produceInt;
+//        }
+//
+//        // Only pull while DAS window is open
+//        if (now >= nextPull && now < dasDeadlineAt) {
+//            long[] want = pickMissing(8);
+//            if (want.length > 0) {
+//                sendIWANT(n, pid, want);
+//            }
+//            nextPull = now + pullPeriod;
+//        }
+//
+//        if(now-lastAdjust>=adjustInt){
+//            adjustPullPeriod();
+//            lastAdjust=now;
+//        }
+//    }
+    @Override
+    public void nextCycle(Node n, int pid) {
         long now = CommonState.getTime();
 
         if (isBlockProposerNode && now >= nextProduce) {
@@ -294,20 +325,43 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
             nextProduce += produceInt;
         }
 
-        // Only pull while DAS window is open
-        if (now >= nextPull && now < dasDeadlineAt) {
-            long[] want = pickMissing(8);
-            if (want.length > 0) {
-                sendIWANT(n, pid, want);
+        // Periodically try to pull something we are missing from a RANDOM peer.
+        if (now >= nextPull) {
+            if (!missing.isEmpty()) {
+//                long[] want = pickMissing(8); // amount of parts missing asking from a nodes per patch
+                sendIWANT(n, pid);
             }
             nextPull = now + pullPeriod;
         }
 
-        if(now-lastAdjust>=adjustInt){
+        if (now - lastAdjust >= adjustInt) {
             adjustPullPeriod();
-            lastAdjust=now;
+            lastAdjust = now;
         }
     }
+//    public void nextCycle(Node n, int pid) {
+//        long now = CommonState.getTime();
+//
+//        if (isBlockProposerNode && now >= nextProduce) {
+//            produceBlock(n, pid);
+//            nextProduce += produceInt;
+//        }
+//
+//        // FIX: The periodic puller should run continuously, not just inside a window.
+//        // This makes the behavior faithful to the paper's description.
+//        if (now >= nextPull) {
+//            long[] want = pickMissing(8);
+//            if (want.length > 0) {
+//                sendIWANT(n, pid, want);
+//            }
+//            nextPull = now + pullPeriod;
+//        }
+//
+//        if (now - lastAdjust >= adjustInt) {
+//            adjustPullPeriod();
+//            lastAdjust = now;
+//        }
+//    }
 
     /* ------------------------------------------------ produce one new block */
     private void produceBlock(Node self, int pid) {
@@ -341,16 +395,6 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
         dasDeadlineAt = now + DAS_WINDOW_MS;
         pullStartedThisSlot = false;
         synchronized (IHAVE_LOCK) { SLOT_CIDS.clear(); }
-//        System.out.println("HOP NUMBER: " + slot);
-
-
-        //keep pushing tioll TTL down to 0
-
-        // hop-0
-//        if (this.isBlockProposerNode && (this._lastSeedSlot != slot)) {
-//            this._lastSeedSlot = slot;
-//            shardingBasedDistribution();   // your existing hop-0
-//        }
     }
 
 
@@ -359,33 +403,36 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
         // Close the push window
         seedWindowUntil = Long.MIN_VALUE;
 
+        if (CommonState.getTime() >= nextPull)
+            nextPull = CommonState.getTime();
+
         // (Optional) kick a pull round immediately so nodes don’t wait for their timer
-        tryKickPull(self, pid);
+//        tryKickPull(self, pid);
     }
 
-    /** Tiny helper: send a small IWANT batch for IDs currently missing. */
-    private void tryKickPull(Node self, int pid) {
-        if (missing == null || missing.isEmpty()) return;
-
-        // Pull up to this many IDs right now (tweak as you like)
-        final int MAX_PULL = 8;
-
-        int n = Math.min(MAX_PULL, missing.size());
-        long[] want = new long[n];
-
-        int i = 0;
-        for (Long id : missing) {
-            if (i >= n) break;
-            want[i++] = id;
-        }
-
-        // If your protocol has a different helper, replace sendIWANT(...) with it
-        try {
-            sendIWANT(self, pid, want);
-        } catch (Throwable ignore) {
-            System.out.println("[IGNORE: ] tryKickPull function");
-        }
-    }
+//    /** Tiny helper: send a small IWANT batch for IDs currently missing. */
+//    private void tryKickPull(Node self, int pid) {
+//        if (missing == null || missing.isEmpty()) return;
+//
+//        // Pull up to this many IDs right now (tweak as you like)
+//        final int MAX_PULL = 8;
+//
+//        int n = Math.min(MAX_PULL, missing.size());
+//        long[] want = new long[n];
+//
+//        int i = 0;
+//        for (Long id : missing) {
+//            if (i >= n) break;
+//            want[i++] = id;
+//        }
+//
+//        // If your protocol has a different helper, replace sendIWANT(...) with it
+//        try {
+//            sendIWANT(self, pid, want);
+//        } catch (Throwable ignore) {
+//            System.out.println("[IGNORE: ] tryKickPull function");
+//        }
+//    }
 
 
 
@@ -465,6 +512,7 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
          *  1. Gossip-layer protocol messages
          * ──────────────────────────────────────────── */
         if (!(ev instanceof Message m)) return;
+        this.bytesRx += m.size();
 
         switch (m.getType()) {
 
@@ -568,7 +616,6 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
     }
 
 
-
     /* ----------------------------------------------------- PUSH (IHAVE) */
     /**
      * Handles an incoming IHAVE message during the seeding (push) phase.
@@ -579,43 +626,95 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
      * @param ihave The received IHAVE message.
      */
     private void onIHAVE(Node self, int pid, Message ihave) {
+        if (isDEBUG){
+//            System.out.printf("[onIHAVE] Node %d received advertisement for cid=%d from Node %s.%n",
+//                    self.getID(), ihave.id, shortId(ihave.src));
+            System.out.printf("[onIHAVE] Node %s received advertisement for cid=%d from Node %s.%n",
+                    shortId(ihave.dest), ihave.id, shortId(ihave.src));
+        }
         long cid = ihave.id;
 
-        // Requirement 3: When a node receives a message that it has already received, it simply ignores it.
+        // --- Analytics ---
+        long now = CommonState.getTime();
+        if (this.seedArrivalTimeById.putIfAbsent(cid, now) == null) {
+            this.seedPartArrivalTimes.add(now);
+        }
+
+        // If we have already seen this message, do nothing further.
         if (history.contains(cid)) {
-            // Even if we ignore it for forwarding, we can still learn about other messages from its trading window.
             mergeTW(ihave);
             return;
         }
 
-        // --- This is the first time we've seen this message ---
+        // --- This is a NEW advertisement ---
 
-        // Mark the message as seen by adding it to our history.
-        // The addToLocal helper function handles this.
-        addToLocal(cid, (ihave.body instanceof byte[]) ? (byte[]) ihave.body : null);
-        missing.remove(cid); // Ensure it's not in our "missing" list.
-        mergeTW(ihave); // Process the trading window for new message IDs.
-
-        // Global coverage tracking for simulation analysis.
-        markSeenIHAVE(cid, ((GeneralNode) self).getIndex());
-        if (isBlockProposerNode && !pullStartedThisSlot && coverageReachedForAllSeeded()) {
-            broadcastStartPullIfNeeded();
+        // 1. Add the new cid to our state and mark it as missing.
+        addSeen(cid);
+        addToLocal(cid, null); // Adds to history and trading window
+        if (!missing.contains(cid)) {
+            missing.addLast(cid);
         }
+        mergeTW(ihave); // Learn about other messages from the advertiser's trading window
 
-        // Requirement 1: Decrease its TTL by one.
-        // The TTL is carried in the message's typeID field.
+        // 2. Continue the push phase: forward the advertisement to our own neighbors.
         int ttlLeft = (int) Math.max(0, ihave.typeID - 1);
-
-        System.out.printf("[PUSH] Node %d received IHAVE for cid=%d. TTL was %d, is now %d.%n",
-                self.getID(), cid, (int)ihave.typeID, ttlLeft);
-
-        // Requirement 2: If TTL is not lower than zero, forward the message to FANOUT random other nodes.
         if (ttlLeft > 0) {
-            System.out.printf("[PUSH] Node %d forwarding cid=%d with TTL=%d to %d peers.%n",
-                    self.getID(), cid, ttlLeft, fanout);
             fanoutIHAVE(self, pid, cid, ttlLeft);
         }
     }
+
+//    private void onIHAVE(Node self, int pid, Message ihave) {
+//        if (isDEBUG){
+//            System.out.printf("[onIHAVE] Node %d received advertisement for cid=%d from Node %s.%n",
+//                    self.getID(), ihave.id, shortId(ihave.src));
+//        }
+//        long cid = ihave.id;
+//        long now = CommonState.getTime();
+//        if (this.seedArrivalTimeById.putIfAbsent(cid, now) == null) {
+//            this.seedPartArrivalTimes.add(now);
+//        }
+//
+//        // Requirement 3: When a node receives a message that it has already received, it simply ignores it.
+//        if (history.contains(cid)) {
+//            // Even if we ignore it for forwarding, we can still learn about other messages from its trading window.
+//            mergeTW(ihave);
+//            return;
+//        }
+//
+//        // --- This is the first time we've seen this message ---
+//
+//        // Mark the message as seen by adding it to our history.
+//        // The addToLocal helper function handles this.
+//        addToLocal(cid, (ihave.body instanceof byte[]) ? (byte[]) ihave.body : null);
+//        missing.remove(cid); // Ensure it's not in our "missing" list.
+//        mergeTW(ihave); // Process the trading window for new message IDs.
+//
+//        // Global coverage tracking for simulation analysis.
+//        markSeenIHAVE(cid, ((GeneralNode) self).getIndex());
+//
+//        if (isBlockProposerNode && !pullStartedThisSlot && coverageReachedForAllSeeded()) {
+//            broadcastStartPullIfNeeded();
+//        }
+//
+//        // Requirement 1: Decrease its TTL by one.
+//        // The TTL is carried in the message's typeID field.
+//        int ttlLeft = (int) Math.max(0, ihave.typeID - 1);
+//
+//        if(isDEBUG){
+//            System.out.printf("[PUSH] Node %d received IHAVE for cid=%d. TTL was %d, is now %d.%n",
+//                    self.getID(), cid, (int)ihave.typeID, ttlLeft);
+//        }
+//
+//
+//        // Requirement 2: If TTL is not lower than zero, forward the message to FANOUT random other nodes.
+//        if (ttlLeft > 0) {
+//            if(isDEBUG){
+//                System.out.printf("[PUSH] Node %d forwarding cid=%d with TTL=%d to %d peers.%n",
+//                        self.getID(), cid, ttlLeft, fanout);
+//            }
+//            fanoutIHAVE(self, pid, cid, ttlLeft);
+//        }
+//    }
 
     private BitSet seenSetFor(long cid) {
         synchronized (IHAVE_LOCK) {
@@ -661,9 +760,22 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
         }
     }
 
+    private String shortId(BigInteger id) {
+        if (id == null) return "null";
+        String hex = id.toString(16);
+        // Take the first 4 characters, or fewer if the string is shorter than 4.
+        return hex.substring(0, Math.min(hex.length(), 4));
+    }
+
 
     /* --------------------------------------------------- PULL request */
     private void onIWANT(Node self, int pid, Message iwant) {
+        if(isDEBUG){
+//            System.out.printf("[onIWANT] Node %d received pull request for %d items from Node %s.%n",
+//                    self.getID(), ((long[]) iwant.body).length, shortId(iwant.src));
+            System.out.printf("[onIWANT] Node %s received pull request for %d items from Node %s.%n",
+                    shortId(iwant.dest), ((long[]) iwant.body).length, shortId(iwant.src));
+        }
         long[] req = (long[]) iwant.body;
 
         // First-available reply, in the order requested
@@ -679,120 +791,233 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
         // craft DATA + TW
         Message data = new Message(Message.MSG_DATA, dat, 0);
         data.id   = chosen;   // report the id we’re replying with
-        data.src  = BigInteger.valueOf(self.getID());
+//        data.src  = BigInteger.valueOf(self.getID());
+        data.src  = this.getNodeId();
         data.dest = iwant.src;
         data.setExtra(new TWExtra(tradingWindow.snapshot(), CommonState.getTime()));
 
         Node dst = peersim.PULP.CustomDistribution.networkNodes.get(iwant.src);
-        if (dst != null) send(self, dst, pid, data);
+        if (dst != null) {
+            send(self, dst, pid, data);
+//            System.out.println("SENT DATA from " + shortId(data.src) + " to " + shortId(data.dest));
+        }
 
         usefulPulls++;
 
     }
 
+    private static final boolean LOG_DATA_RECEIVE = true;
+    private boolean gotViaPush  = false;   // saw a DATA we didn't ask for
+    private boolean gotViaPull  = false;   // saw a DATA replying to IWANT
 
-    /* ---------------------------------------------------- PULL reply */
-
-//    private void onDATA(Node self,int pid,Message data){
-//        // 1) store payload (if present)
-//        long cid = data.id;
-//        byte[] payload = (data.body instanceof byte[]) ? (byte[]) data.body : null;
-//        addToLocal(cid, payload);
-//        missing.remove(cid);
-//
-//        // 2) merge sender’s trading window ⇒ enqueue unknown ids for pull
-//        long[] tw = (long[]) data.getExtra();
-//        if (tw != null) {
-//            for (long id : tw) {
-//                if (!history.contains(id) && !missing.contains(id)) {
-//                    missing.addLast(id);
-//                }
-//            }
-//        }
-//    }
-
+    public boolean gotPush() { return gotViaPush; }
+    public boolean gotPull() { return gotViaPull; }
     /* ---------------------------------------------------- PULL reply */
     private void onDATA(Node self, int pid, Message data) {
+        if (isDEBUG){
+//            System.out.printf("[onDATA] Node %d received DATA for cid=%d from Node %s.%n",
+//                    self.getID(), data.id, shortId(data.src));
+            System.out.printf("[onDATA] Node %s received DATA for cid=%d from Node %s.%n",
+                    shortId(data.dest), data.id, shortId(data.src));
+        }
+
+        if (data.body == null) {         // peer had none of the IDs
+            uselessPulls++;                   // long counter
+            return;
+        }
+
+        boolean fromPull = iwantSentAt.containsKey(data.id);
+        if (fromPull) gotViaPull = true;
+        else          gotViaPush = true;
+
+        if (LOG_DATA_RECEIVE) {
+            int idx = ((GeneralNode) self).getIndex();
+            int sz  = (data.body instanceof byte[]) ? ((byte[]) data.body).length : -1;
+
+            // If we had a pending IWANT → this is a pull reply
+//            boolean fromPull = iwantSentAt.containsKey(data.id);
+            String  via      = fromPull ? "PULL" : "PUSH";
+
+            long now = CommonState.getTime();
+            System.out.printf("[DATA-RECV] from=%s node=%s cid=%d  size=%dB  via=%s  t=%d%n",
+                    shortId(data.src), shortId(this.nodeId), data.id, sz, via, now);
+        }
+
+        usefulPulls++;
+
         long cid = data.id;
 
-        // Requirement: Only gossip data you are seeing for the FIRST time.
-        // If the data is already in our history, we have already processed and gossiped it.
         if (history.contains(cid)) {
             return;
         }
 
         // --- This is the first time we are receiving this data ---
-        System.out.printf("[GOSSIP] Node %d received new DATA for cid=%d. Processing and starting a push.%n",
-                self.getID(), cid);
+        if (isDEBUG){
+            System.out.printf("[GOSSIP] Node %d received new DATA for cid=%d. Processing and starting a push.%n",
+                    self.getID(), cid);
+        }
 
         // 1. Store the payload and update local state.
-        //    addToLocal also adds the ID to our history, preventing re-processing.
         byte[] payload = (data.body instanceof byte[]) ? (byte[]) data.body : null;
         addToLocal(cid, payload);
         missing.remove(cid);
 
-        // 2. Merge the sender's trading window to learn about other potential messages.
+        // 2. Merge the sender's trading window.
         mergeTW(data);
 
-        // 3. START A NEW GOSSIP PUSH:
-        //    Now that we have the data, we must help spread the word.
-        //    We call fanoutIHAVE() to send advertisements to our peers with a fresh TTL.
-        //    'this.ttl' is the default TTL value you configured (e.g., 3).
-        fanoutIHAVE(self, pid, cid, this.ttl);
+        if (CommonState.getTime() < seedWindowUntil && !coverageReached(cid)) {
+            fanoutIHAVE(self, pid, cid, this.ttl);
+        }
 
-        // --- The rest of the method is for logging and analytics ---
+        // --- Analytics ---
         long now = CommonState.getTime();
-        receivedShardIds.add(cid);
-
-        // This was a pull reply for a message we were actively missing.
-        sampleArrivalTimes.add(now);
-        sampleArrivalTimeById.putIfAbsent(cid, now);
+        if (this.sampleArrivalTimeById.putIfAbsent(cid, now) == null) {
+            this.sampleArrivalTimes.add(now);
+            this.receivedShardIds.add(cid);
+        }
         Long t0 = iwantSentAt.remove(cid);
         if (t0 != null && now >= t0) {
-            sampleRTTTimes.add(now - t0);
+            this.sampleRTTTimes.add(now - t0);
         }
     }
+
+    /* ---------------------------------------------------- PULL reply */
+//    private void onDATA(Node self, int pid, Message data) {
+//        if (isDEBUG){
+//            System.out.printf("[onDATA] Node %d received DATA for cid=%d from Node %s.%n",
+//                    self.getID(), data.id, shortId(data.src));
+//        }
+//        long cid = data.id;
+//
+//        // Requirement: Only gossip data you are seeing for the FIRST time.
+//        // If the data is already in our history, we have already processed and gossiped it.
+//        if (history.contains(cid)) {
+//            return;
+//        }
+//
+//        long now = CommonState.getTime();
+//        // Record the arrival time of this SAMPLE data.
+//        if (this.sampleArrivalTimeById.putIfAbsent(cid, now) == null) {
+//            this.sampleArrivalTimes.add(now);
+//            this.receivedShardIds.add(cid); // Use cid instead of now
+//        }
+//
+//        // Calculate the Round-Trip Time for this pull request.
+//        Long t0 = iwantSentAt.remove(cid);
+//        if (t0 != null && now >= t0) {
+//            this.sampleRTTTimes.add(now - t0);
+//        }
+//
+//        // --- This is the first time we are receiving this data ---
+//        if (isDEBUG){
+//            System.out.printf("[GOSSIP] Node %d received new DATA for cid=%d. Processing and starting a push.%n",
+//                    self.getID(), cid);
+//        }
+//
+//        // 1. Store the payload and update local state.
+//        //    addToLocal also adds the ID to our history, preventing re-processing.
+//        byte[] payload = (data.body instanceof byte[]) ? (byte[]) data.body : null;
+//        addToLocal(cid, payload);
+//        missing.remove(cid);
+//
+//        // 2. Merge the sender's trading window to learn about other potential messages.
+//        mergeTW(data);
+//
+//
+//        fanoutIHAVE(self, pid, cid, this.ttl);
+//
+//        // --- The rest of the method is for logging and analytics ---
+//        receivedShardIds.add(cid);
+//
+//        // This was a pull reply for a message we were actively missing.
+//        sampleArrivalTimes.add(now);
+//        sampleArrivalTimeById.putIfAbsent(cid, now);
+//
+//    }
 
 
     /* ===================================================== SENDERS  */
 
-    private long[] pickMissing(int max) {
-        if (missing == null || missing.isEmpty()) return new long[0];
-        int n = Math.min(max, missing.size());
-        long[] out = new long[n];
-        int i = 0;
-        for (Long id : missing) {
-            if (i >= n) break;
-            out[i++] = id;
-        }
-        return out;
-    }
+//    private long[] pickMissing(int max) {
+//        if (missing == null || missing.isEmpty()) return new long[0];
+//
+//        int n = Math.min(max, missing.size());
+//        long[] out = new long[n];
+//
+//        for (int i = 0; i < n; i++) {
+//            long id = missing.pollFirst();   // pop head
+//            out[i]  = id;
+//            missing.addLast(id);             // push tail  ➜ round-robin
+//        }
+//        return out;
+//    }
 
     /** periodic pull */
-    private void sendIWANT(Node self,int pid,  long[] wantIds){
-        long __now = CommonState.getTime();
-        if (wantIds != null) {
-            for (long __id : wantIds) {
-                iwantSentAt.putIfAbsent(__id, __now);
-            }
-        }
+//    private void sendIWANT(Node self, int pid, long[] wantIds) {
+//        if (missing.isEmpty()) {
+//            uselessPulls++;                               // long counter
+//            return;
+//        }
+//
+//        long[] want = pickMissing(8);
+//        Node peer = randomPeer(self);
+//        if (peer == null) return;
+//
+//        long now = CommonState.getTime();
+//        for (long id : wantIds) {
+//            this.iwantSentAt.putIfAbsent(id, now);
+//        }
+//
+//        Message iwant = new Message(Message.MSG_IWANT, want, 0);
+//        iwant.src  = getNodeId();
+//        iwant.dest = ((PulpProtocol) peer.getProtocol(pid)).getNodeId();
+//        send(self, peer, pid, iwant);
+//    }
+    private void sendIWANT(Node self, int pid) {
 
-        if(missing.isEmpty()){ uselessPulls++; return; }
-
-        int k=Math.min(fanout,missing.size());
-        long[] want=new long[k];
-        for(int i=0;i<k;i++){
-            want[i]=missing.pollFirst();
-            missing.addLast(want[i]);          // rotate — round-robin
-        }
-
+        /* 0 ─ choose a peer (abort only if view is empty) */
         Node peer = randomPeer(self);
-        if(peer==null) return;
+        if (peer == null) return;
 
-        Message iwant = new Message(Message.MSG_IWANT, want, 0);
-        iwant.src  = BigInteger.valueOf(self.getID());
-        iwant.dest = BigInteger.valueOf(peer.getID());
-        send(self,peer,pid,iwant);
+        /* 1 ─ build the WANT list (round-robin if we have any IDs) */
+        final int BATCH = 8;
+        long[] want;
+
+        if (missing.isEmpty()) {
+            /* fully synced ➜ send an *empty* IWANT so it counts as useless */
+            want = new long[0];
+            uselessPulls++;                      // **now recorded**
+        } else {
+            int ask = Math.min(BATCH, missing.size());
+            want = new long[ask];
+
+            for (int i = 0; i < ask; i++) {
+                long id = missing.pollFirst();   // pop head
+                want[i]  = id;
+                missing.addLast(id);             // push tail  (round-robin)
+            }
+            usefulPulls++;                       // optimistic; will adjust in onDATA
+        }
+
+        /* 2 ─ remember when we asked (for RTT stats) */
+        long now = CommonState.getTime();
+        for (long id : want) iwantSentAt.putIfAbsent(id, now);
+
+        /* 3 ─ send the IWANT */
+        Message m = new Message(Message.MSG_IWANT, want, /*ttl*/0);
+        m.src  = getNodeId();
+        m.dest = ((PulpProtocol) peer.getProtocol(pid)).getNodeId();
+
+        send(self, peer, pid, m);
+
+        /* 4 ─ optional debug log */
+        if (isDEBUG) {
+            String list = java.util.Arrays.stream(want)
+                    .mapToObj((long id) -> shortId(BigInteger.valueOf(id)))
+                    .collect(java.util.stream.Collectors.joining(","));
+            System.out.printf("[IWANT] node=%s → %s want=%s t=%d%n",
+                    shortId(this.nodeId), shortId(m.dest), list, now);
+        }
     }
 
 
@@ -800,25 +1025,19 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
     /** fan-out push: ONE wave, no recursion */
     private void fanoutIHAVE(Node self, int pid, long cid, int ttlLeft) {
         if (ttlLeft <= 0) return;
-        if (coverageReached(cid)) return;  // early cut: 4% already reached
+        if (ttlLeft > 1 && coverageReached(cid)) return;
 
         long[] twSnap = tradingWindow.snapshot();
         TWExtra twx = new TWExtra(twSnap, CommonState.getTime());
 
-        System.out.printf("[SEED] cid=%d fanout=%d TTL=%d%n", cid, fanout, ttlLeft);
-
-        // =================== FIX IS HERE ===================
         // Get the source node's correct BigInteger ID from its protocol instance.
         PulpProtocol selfProto = (PulpProtocol) self.getProtocol(pid);
         BigInteger selfNodeId = selfProto.getNodeId();
-        // =================================================
 
         for (Node peer : samplePeers(self, fanout)) {
-            // =================== AND HERE ===================
             // Get the destination peer's correct BigInteger ID.
             PulpProtocol peerProto = (PulpProtocol) peer.getProtocol(pid);
             BigInteger peerNodeId = peerProto.getNodeId();
-            // ================================================
 
             if (peerNodeId == null) continue; // Skip if peer has no ID yet
 
@@ -829,6 +1048,12 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
             ih.setExtra(twx);
 
             send(self, peer, pid, ih);
+            // Safer: Build the string first, then print
+            if (isDEBUG){
+                String logMessage = String.format("[SEED] cid=%d fanout=%d TTL=%d from=%s to=%s", cid, fanout, ttlLeft, shortId(this.nodeId), shortId(ih.dest));
+                System.out.println(logMessage);
+            }
+
         }
     }
 
@@ -879,12 +1104,15 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
     private void addToLocal(long id, byte[] payload){
         history.add(id);
         tradingWindow.add(id);
-        missing.remove(id);
-        if(payload != null) localStore.put(id, payload);
+        if(payload != null) {
+            missing.remove(id);
+            localStore.put(id, payload);
+        }
     }
 
     private void addSeen(long id){
-        history.add(id); tradingWindow.add(id);
+        history.add(id);
+        tradingWindow.add(id);
     }
 
     private void mergeTW(Message m){
@@ -959,6 +1187,8 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
 
     /* tiny transport shim */
     private void send(Node src,Node dst,int pid,Message msg){
+        this.bytesTx += msg.size();
+
         Transport t=(Transport)src.getProtocol(tid);
         t.send(src,dst,msg,pid);
     }
@@ -1093,163 +1323,245 @@ public class PulpProtocol implements Protocol, peersim.cdsim.CDProtocol, peersim
      *  Seed a fresh block using row/column shards exactly like your GossipSub
      *  prototype did.
      * ---------------------------------------------------------------------- */
-    private void shardingBasedDistribution() {
-        Node self = peersim.PULP.CustomDistribution.networkNodes.get(this.nodeId);
-        int pid = this.pulpID < 0 ? -1 : this.pulpID;
-
-
-        final int divisions = NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC;
-        final int kCopies   = Math.max(1, Configuration.getInt("K_COPIES", 1));
-        final int rcCfg     = Configuration.getInt("NUMBER_OF_ROWS_AND_COLS_IN_A_TOPIC", 2);
-
-        boolean nextTopicIsRow = true;
-        int globalRow = 0, globalCol = 0;
-        Block blk = block;
-
-        for (Topic topic : CustomDistribution.topics.values()) {
-
-            int rowsPerTopic, colsPerTopic;
-            if (rcCfg == 1) {
-                rowsPerTopic = nextTopicIsRow ? 1 : 0;
-                colsPerTopic = nextTopicIsRow ? 0 : 1;
-                nextTopicIsRow = !nextTopicIsRow;
-            } else {
-                rowsPerTopic = rcCfg / 2;
-                colsPerTopic = rowsPerTopic;
-            }
-
-            System.out.printf(
-                    "[SHARD-DIST] divisions=%d  k=%d  rows/cols per %s = %d/%d%n",
-                    divisions, kCopies, topic.topicID, rowsPerTopic, colsPerTopic);
-
-            List<Node> members = topic.getMembers().isEmpty()
-                    ? List.of(CustomDistribution.blockProposerNode)
-                    : new ArrayList<>(topic.getMembers());
-
-            if (members.size() < divisions * kCopies) {
-                System.err.printf("[WARN] %s: only %d members – expected ≥ %d%n",
-                        topic.topicID, members.size(), divisions * kCopies);
-                return;
-            }
-
-            int rowsSent = 0, colsSent = 0;
-            boolean sendRowNext = true;
-
-            while (rowsSent < rowsPerTopic || colsSent < colsPerTopic) {
-
-                boolean sendingRow = sendRowNext
-                        ? rowsSent < rowsPerTopic
-                        : colsSent >= colsPerTopic;
-
-                int shardIndex = sendingRow ? globalRow : globalCol;
-                int dimLen = sendingRow
-                        ? Configuration.getInt("NUMBER_OF_ROWS")
-                        : Configuration.getInt("NUMBER_OF_COLUMNS");
-
-                if (shardIndex >= dimLen) break;
-
-                int partSize = dimLen / divisions;
-
-                Collections.shuffle(members, CommonState.r);
-
-                for (int part = 0; part < divisions; part++) {
-                    for (int copy = 0; copy < kCopies; copy++) {
-
-                        Node peer = members.get(part * kCopies + copy);
-
-                        // =================== FIX IS HERE ===================
-                        // Get the protocol instance from the destination peer.
-                        PulpProtocol dstProto = (PulpProtocol) peer.getProtocol(pulpID);
-                        // Get the peer's correct, large BigInteger ID from its protocol instance.
-                        BigInteger dstId = dstProto.getNodeId();
-                        // =================================================
-
-                        int start = part * partSize;
-                        int end   = Math.min(dimLen, start + partSize);
-
-                        byte[][] slice = sendingRow
-                                ? Arrays.copyOfRange(blk.getRowData(shardIndex),    start, end)
-                                : Arrays.copyOfRange(blk.getColumnData(shardIndex), start, end);
-
-                        int uid = shardUID(sendingRow, shardIndex, part);
-
-                        Message msg = createMessage(
-                                uid, Message.MSG_DATA,
-                                this.nodeId, dstProto.nodeId,
-                                topic.topicID,
-                                slice,
-                                sendingRow,
-                                shardIndex,
-                                part,
-                                0,
-                                -1);
-
-                        // Now we pass the correct BigInteger ID.
-                        publishMessage(msg, dstId, pulpID);
-
-                        // PULP push: advertise this piece to a small random set (IHAVE)
-                        if (self != null) seedMessage(self, pulpID, uid, null);
-                        rememberCustodian(sendingRow, shardIndex, dstId);
-
-                        /* track coverage */
-                        int dstIndex = ((GeneralNode) peer).getIndex();
-
-                        if (!blockRecipients.get(dstIndex)) {      // first time in THIS block
-                            blockRecipients.set(dstIndex);
-                            newCustodiansThisBlock++;
-                        }
-                        globalRecipients.set(dstIndex);            // update global coverage
-
+//    private void shardingBasedDistribution() {
+//        Node self = peersim.PULP.CustomDistribution.networkNodes.get(this.nodeId);
+//        int pid = this.pulpID < 0 ? -1 : this.pulpID;
+//
+//
+//        final int divisions = NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC;
+//        final int kCopies   = Math.max(1, Configuration.getInt("K_COPIES", 1));
+//        final int rcCfg     = Configuration.getInt("NUMBER_OF_ROWS_AND_COLS_IN_A_TOPIC", 2);
+//
+//        boolean nextTopicIsRow = true;
+//        int globalRow = 0, globalCol = 0;
+//        Block blk = block;
+//
+//        for (Topic topic : CustomDistribution.topics.values()) {
+//
+//            int rowsPerTopic, colsPerTopic;
+//            if (rcCfg == 1) {
+//                rowsPerTopic = nextTopicIsRow ? 1 : 0;
+//                colsPerTopic = nextTopicIsRow ? 0 : 1;
+//                nextTopicIsRow = !nextTopicIsRow;
+//            } else {
+//                rowsPerTopic = rcCfg / 2;
+//                colsPerTopic = rowsPerTopic;
+//            }
+//
+//            System.out.printf(
+//                    "[SHARD-DIST] divisions=%d  k=%d  rows/cols per %s = %d/%d%n",
+//                    divisions, kCopies, topic.topicID, rowsPerTopic, colsPerTopic);
+//
+//            List<Node> members = topic.getMembers().isEmpty()
+//                    ? List.of(CustomDistribution.blockProposerNode)
+//                    : new ArrayList<>(topic.getMembers());
+//
+//            if (members.size() < divisions * kCopies) {
+//                System.err.printf("[WARN] %s: only %d members – expected ≥ %d%n",
+//                        topic.topicID, members.size(), divisions * kCopies);
+//                return;
+//            }
+//
+//            int rowsSent = 0, colsSent = 0;
+//            boolean sendRowNext = true;
+//
+//            while (rowsSent < rowsPerTopic || colsSent < colsPerTopic) {
+//
+//                boolean sendingRow = sendRowNext
+//                        ? rowsSent < rowsPerTopic
+//                        : colsSent >= colsPerTopic;
+//
+//                int shardIndex = sendingRow ? globalRow : globalCol;
+//                int dimLen = sendingRow
+//                        ? Configuration.getInt("NUMBER_OF_ROWS")
+//                        : Configuration.getInt("NUMBER_OF_COLUMNS");
+//
+//                if (shardIndex >= dimLen) break;
+//
+//                int partSize = dimLen / divisions;
+//
+//                Collections.shuffle(members, CommonState.r);
+//
+//                for (int part = 0; part < divisions; part++) {
+//                    for (int copy = 0; copy < kCopies; copy++) {
+//
+//                        Node peer = members.get(part * kCopies + copy);
+//
+//                        // =================== FIX IS HERE ===================
+//                        // Get the protocol instance from the destination peer.
+//                        PulpProtocol dstProto = (PulpProtocol) peer.getProtocol(pulpID);
+//                        // Get the peer's correct, large BigInteger ID from its protocol instance.
+//                        BigInteger dstId = dstProto.getNodeId();
+//                        // =================================================
+//
+//                        int start = part * partSize;
+//                        int end   = Math.min(dimLen, start + partSize);
+//
+//                        byte[][] slice = sendingRow
+//                                ? Arrays.copyOfRange(blk.getRowData(shardIndex),    start, end)
+//                                : Arrays.copyOfRange(blk.getColumnData(shardIndex), start, end);
+//
+//                        int uid = shardUID(sendingRow, shardIndex, part);
+//
+//                        Message msg = createMessage(
+//                                uid, Message.MSG_DATA,
+//                                this.nodeId, dstProto.nodeId,
+//                                topic.topicID,
+//                                slice,
+//                                sendingRow,
+//                                shardIndex,
+//                                part,
+//                                0,
+//                                -1);
+//
+//                        // Now we pass the correct BigInteger ID.
+//                        publishMessage(msg, dstId, pulpID);
+//
+//                        // PULP push: advertise this piece to a small random set (IHAVE)
+//                        if (self != null) seedMessage(self, pulpID, uid, null);
+//                        rememberCustodian(sendingRow, shardIndex, dstId);
+//
+//                        /* track coverage */
+//                        int dstIndex = ((GeneralNode) peer).getIndex();
+//
+//                        if (!blockRecipients.get(dstIndex)) {      // first time in THIS block
+//                            blockRecipients.set(dstIndex);
+//                            newCustodiansThisBlock++;
+//                        }
+//                        globalRecipients.set(dstIndex);            // update global coverage
+//
+//
+//                        // In PulpProtocol.java, inside the shardingBasedDistribution() method's inner loop
 //                        System.out.printf(
-//                                "[SHARD->NODE] topic=%s  %s idx=%d part=%02d/%02d  -> node=%s%n with (src= , dest= )",
+//                                "[SHARD->NODE] topic=%s  %s idx=%d part=%02d/%02d  -> node=%s (src=%s, dest=%s)%n",
 //                                topic.topicID,
 //                                sendingRow ? "ROW" : "COL",
 //                                shardIndex,
-//                                part, divisions - 1,
-//                                dstId.toString(16).substring(0, 4)); // Shorten ID for cleaner logs
+//                                part,
+//                                divisions - 1,
+//                                dstId.toString(16).substring(0, 4),
+//                                msg.src.toString(16).substring(0, 4),   // Add the source ID from the message
+//                                msg.dest.toString(16).substring(0, 4)   // Add the destination ID from the message
+//                        );
+//                        // In PulpProtocol.java, inside the shardingBasedDistribution() method's inner loop
+//
+//                        System.out.printf(
+//                                "[SHARD->NODE] topic=%s %s idx=%d part=%02d/%02d -> node=%s (src=%s, dest=%s) shard=%s%d(%d/%d)%n",
+//                                topic.topicID,
+//                                sendingRow ? "ROW" : "COL",
+//                                shardIndex,
+//                                part,
+//                                divisions - 1,
+//                                dstId.toString(16).substring(0, 4),
+//                                msg.src.toString(16).substring(0, 4),
+//                                msg.dest.toString(16).substring(0, 4),
+//                                sendingRow ? "row" : "col", // The shard's axis (row/col)
+//                                shardIndex + 1,                 // The shard's index (e.g., 92)
+//                                part,                       // The current part number (e.g., 4)
+//                                divisions                   // The total number of parts (e.g., 16)
+//                        );
+//
+//                        long bytes = Arrays.stream(slice).mapToInt(a -> a.length).sum();
+//                        totalDataTransmitted += bytes;
+//                    }
+//                }
+//
+//                if (sendingRow) { globalRow++; rowsSent++; } else { globalCol++; colsSent++; }
+//                if (rowsPerTopic == colsPerTopic) sendRowNext = !sendRowNext;
+//            }
+//        }
+//
+//        System.out.printf("[SEED] Finished: rows=%d  cols=%d%n", globalRow, globalCol);
+//
+//        System.out.printf(
+//                "[COVERAGE GENERAL] new custodians this block: %d   |   total custodians: %d / %d (%.1f %%)%n",
+//                newCustodiansThisBlock,
+//                globalRecipients.cardinality(),  Configuration.getInt("NUMBER_OF_VALIDATORS"),
+//                100.0 * globalRecipients.cardinality() / Configuration.getInt("NUMBER_OF_VALIDATORS")
+//        );
+//
+//        System.out.printf(
+//                "[COVERAGE PER SHARD] new custodians this block: %d   |   total custodians per shards: %d / %d (%.1f %%)%n",
+//                newCustodiansThisBlock,
+//                globalRecipients.cardinality(),  Configuration.getInt("NUMBER_OF_VALIDATORS"),
+//                (100.0 * globalRecipients.cardinality() / Configuration.getInt("NUMBER_OF_VALIDATORS")) / Configuration.getInt("ROW_OR_COLUMN_HOLDERS_PER_TOPIC")
+//        );
+//
+//        recipientsThisRound = 0;   // reset counter for the next block
+//
+//    }
 
-                        // In PulpProtocol.java, inside the shardingBasedDistribution() method's inner loop
-                        System.out.printf(
-                                "[SHARD->NODE] topic=%s  %s idx=%d part=%02d/%02d  -> node=%s (src=%s, dest=%s)%n",
-                                topic.topicID,
-                                sendingRow ? "ROW" : "COL",
-                                shardIndex,
-                                part,
-                                divisions - 1,
-                                dstId.toString(16).substring(0, 4),
-                                msg.src.toString(16).substring(0, 4),   // Add the source ID from the message
-                                msg.dest.toString(16).substring(0, 4)   // Add the destination ID from the message
-                        );
+private void shardingBasedDistribution() {
+    Node self = peersim.PULP.CustomDistribution.networkNodes.get(this.nodeId);
+    int pid = this.pulpID;
 
-                        long bytes = Arrays.stream(slice).mapToInt(a -> a.length).sum();
-                        totalDataTransmitted += bytes;
-                    }
-                }
+    final int divisions = NUMBER_OF_ROW_OR_COLUMN_HOLDERS_PER_TOPIC;
+    final int kCopies = Math.max(1, Configuration.getInt("K_COPIES", 1));
+    final int rcCfg = Configuration.getInt("NUMBER_OF_ROWS_AND_COLS_IN_A_TOPIC", 2);
 
-                if (sendingRow) { globalRow++; rowsSent++; } else { globalCol++; colsSent++; }
-                if (rowsPerTopic == colsPerTopic) sendRowNext = !sendRowNext;
-            }
+    int globalRow = 0, globalCol = 0;
+
+    for (Topic topic : CustomDistribution.topics.values()) {
+        int rowsPerTopic = rcCfg / 2;
+        int colsPerTopic = rcCfg / 2;
+
+        List<Node> members = new ArrayList<>(topic.getMembers());
+        if (members.isEmpty()) continue;
+
+        // This loop distributes the actual data (hop 0)
+        for (int r = 0; r < rowsPerTopic && globalRow < Configuration.getInt("NUMBER_OF_ROWS"); r++, globalRow++) {
+            distributeInitialData(self, pid, members, true, globalRow, divisions, kCopies, topic);
         }
-
-        System.out.printf("[SEED] Finished: rows=%d  cols=%d%n", globalRow, globalCol);
-
-        System.out.printf(
-                "[COVERAGE GENERAL] new custodians this block: %d   |   total custodians: %d / %d (%.1f %%)%n",
-                newCustodiansThisBlock,
-                globalRecipients.cardinality(),  Configuration.getInt("NUMBER_OF_VALIDATORS"),
-                100.0 * globalRecipients.cardinality() / Configuration.getInt("NUMBER_OF_VALIDATORS")
-        );
-
-        System.out.printf(
-                "[COVERAGE PER SHARD] new custodians this block: %d   |   total custodians per shards: %d / %d (%.1f %%)%n",
-                newCustodiansThisBlock,
-                globalRecipients.cardinality(),  Configuration.getInt("NUMBER_OF_VALIDATORS"),
-                (100.0 * globalRecipients.cardinality() / Configuration.getInt("NUMBER_OF_VALIDATORS")) / Configuration.getInt("ROW_OR_COLUMN_HOLDERS_PER_TOPIC")
-        );
-
-        recipientsThisRound = 0;   // reset counter for the next block
-
+        for (int c = 0; c < colsPerTopic && globalCol < Configuration.getInt("NUMBER_OF_COLUMNS"); c++, globalCol++) {
+            distributeInitialData(self, pid, members, false, globalCol, divisions, kCopies, topic);
+        }
     }
+    System.out.printf("[SEED] Finished: rows=%d cols=%d%n", globalRow, globalCol);
+}
 
+    private void distributeInitialData(Node self, int pid, List<Node> members, boolean isRow, int index, int divisions, int kCopies, Topic topic) {
+        int dimLen = isRow ? Configuration.getInt("NUMBER_OF_ROWS") : Configuration.getInt("NUMBER_OF_COLUMNS");
+        int partSize = dimLen / divisions;
+
+        for (int part = 0; part < divisions; part++) {
+            Collections.shuffle(members, CommonState.r);
+
+            byte[][] slice = isRow
+                    ? Arrays.copyOfRange(block.getRowData(index), part * partSize, Math.min(dimLen, (part + 1) * partSize))
+                    : Arrays.copyOfRange(block.getColumnData(index), part * partSize, Math.min(dimLen, (part + 1) * partSize));
+
+            int uid = shardUID(isRow, index, part);
+            byte[] flatSlice = flatten(slice); // FIX: Flatten the data into a 1D array
+
+            // FIX: Proposer stores a copy of the data for itself
+            addToLocal(uid, flatSlice);
+
+            // Send the data to the initial custodians (hop 0)
+            for (int copy = 0; copy < kCopies; copy++) {
+                Node peer = members.get(copy);
+                PulpProtocol dstProto = (PulpProtocol) peer.getProtocol(pid);
+                BigInteger dstId = dstProto.getNodeId();
+                Message msg = createMessage(uid, Message.MSG_DATA, this.nodeId, dstId, topic.topicID, flatSlice, isRow, index, part, 0, -1);
+                publishMessage(msg, dstId, pid);
+            }
+
+            // Send metadata-only advertisements to start the gossip (hop 1)
+            seedMessage(self, pid, uid, null);
+        }
+    }
+    /** Helper method to flatten a 2D byte array into a 1D byte array. */
+    private byte[] flatten(byte[][] data) {
+        int totalLength = 0;
+        for (byte[] array : data) {
+            totalLength += array.length;
+        }
+        byte[] result = new byte[totalLength];
+        int offset = 0;
+        for (byte[] array : data) {
+            System.arraycopy(array, 0, result, offset, array.length);
+            offset += array.length;
+        }
+        return result;
+    }
 
 }

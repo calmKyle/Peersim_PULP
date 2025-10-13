@@ -114,4 +114,20 @@ public final class Message extends SimpleEvent {
                 k==MSG_DATA ? "DATA"  : k==MSG_BLOCK_PROPOSER? "BLOCK_PROPOSER"  :
                         "UNK("+k+')';
     }
+
+    public long size() {
+        // Approximate base size for headers, references, and object overhead
+        long size = 96;
+
+        // FIX: Check if the body is a 1D byte array and get its length directly.
+        if (body instanceof byte[]) {
+            size += ((byte[]) body).length;
+        }
+        else if (body instanceof long[]) {
+            size += ((long[]) body).length * 8;
+        }
+
+        // You can add more checks here for other body types if needed.
+        return size;
+    }
 }

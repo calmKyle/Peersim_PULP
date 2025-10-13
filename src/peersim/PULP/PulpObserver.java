@@ -46,7 +46,7 @@ public final class PulpObserver implements Control {
     private final boolean append;
 
     public PulpObserver(String prefix) {
-        this.pulpPid = Configuration.getPid(prefix +"." +PAR_PROTOCOL);
+        this.pulpPid = Configuration.getPid(prefix +"." + PAR_PROTOCOL);
         this.outFile = Configuration.contains(prefix + "." + PAR_OUTFILE)
                 ? Configuration.getString(prefix + "." + PAR_OUTFILE)
                 : null;
@@ -59,6 +59,8 @@ public final class PulpObserver implements Control {
 
     @Override
     public boolean execute() {
+        int pushOnly = 0, pullOnly = 0, both = 0, none = 0;
+
         long now = CommonState.getTime();
         try {
             if (outFile == null || outFile.isEmpty()) {
@@ -92,6 +94,22 @@ public final class PulpObserver implements Control {
         } catch (IOException e) {
             throw new RuntimeException("PulpObserver failed to write output: " + e.getMessage(), e);
         }
+
+        for (int i = 0; i < Network.size(); i++) {
+            PulpProtocol p = (PulpProtocol) Network.get(i).getProtocol(pulpPid);
+            boolean push = p.gotPush();
+            boolean pull = p.gotPull();
+
+            if (push && pull)      both++;
+            else if (push)         pushOnly++;
+            else if (pull)         pullOnly++;
+            else                   none++;
+        }
+
+        System.out.printf(
+                "[SUMMARY] pushOnly=%d  pullOnly=%d  both=%d  none=%d%n",
+                pushOnly, pullOnly, both, none
+        );
         return false;
     }
 
@@ -100,6 +118,7 @@ public final class PulpObserver implements Control {
                 "Time",
                 "Node ID",
                 "Sample Arrival Times",
+                "Total Sample Received",
                 "Sample RTT Times",
                 "Min Sample RTT",
                 "Avg Sample RTT",
@@ -125,6 +144,7 @@ public final class PulpObserver implements Control {
 
         List<Long> sampleArrivals = getLongList(pp,
                 "getSampleArrivalTimes", "sampleArrivalTimes");
+        int totalSampleReceived = sampleArrivals.size();
         List<Long> sampleRTTs = getLongList(pp,
                 "getSampleRTTTimes", "getSampleRTTs", "getSampleRttTimes",
                 "sampleRTTTimes", "sampleRTTs", "sampleRttTimes");
@@ -139,6 +159,7 @@ public final class PulpObserver implements Control {
         long bytesTx = getLong(pp, "getBytesTx", "getBytesOut", "getTotalBytesOut", "bytesTx", "bytesOut", "totalBytesOut");
 
         String sampleArrivalsStr = csvQuote(joinTimes(sampleArrivals));
+        String totalSampleReceivedStr = csvQuote(String.valueOf(totalSampleReceived));
         String sampleRTTsStr     = csvQuote(joinTimes(sampleRTTs));
         Stat sS = stat(sampleRTTs);
 
@@ -160,6 +181,7 @@ public final class PulpObserver implements Control {
                 String.valueOf(now),
                 String.valueOf(n.getID()),
                 sampleArrivalsStr,
+                totalSampleReceivedStr,
                 sampleRTTsStr,
                 String.valueOf(sS.min),
                 String.format(Locale.ROOT, "%.3f", sS.avg),
@@ -174,6 +196,24 @@ public final class PulpObserver implements Control {
                 formatIdAtTime(sampleArrivalsIdAt),
                 formatIdAtTime(seedArrivalsIdAt)
         );
+
+//        "Time",
+//                "Node ID",
+//                "Sample Arrival Times",
+//                "Total Sample Received",
+//                "Sample RTT Times",
+//                "Min Sample RTT",
+//                "Avg Sample RTT",
+//                "Max Sample RTT",
+//                "Total Seed Parts Received",
+//                "Seed Part Arrival Times",
+//                "Seed Part RTT Times",
+//                "Min Seed Part RTT",
+//                "Avg Seed Part RTT",
+//                "Max Seed Part RTT",
+//                "Avg. Bandwidth",
+//                "Sample Arrival (id@time)",
+//                "Seed Part Arrival (id@time)"
     }
 
     /** Join a list of longs as semicolon-separated string (empty if none) */
@@ -268,7 +308,6 @@ public final class PulpObserver implements Control {
         return 0L;
     }
 
-    @SuppressWarnings("unchecked")
     private List<Long> convertToLongList(Object r) {
         if (r == null) return null;
         if (r instanceof List) {
