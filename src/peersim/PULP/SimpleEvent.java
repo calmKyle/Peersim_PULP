@@ -16,6 +16,8 @@ public class SimpleEvent
 
     public static final int EVT_SEED   = 101;
     public static final int EVT_SAMPLE = 102;
+    public static final int EVT_PULL = 103;
+
 
     protected int type;
 

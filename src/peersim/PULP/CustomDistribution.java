@@ -115,64 +115,6 @@ public class CustomDistribution implements Control {
 
 
     // CustomDistribution.java
-//    private void subscribeAll() {
-//        final int targetPerTopic =
-//                Configuration.getInt("NUMBER_OF_VALIDATORS_PER_TOPIC", 64);
-//
-//        // deterministic order for reproducibility
-//        List<Node> all = new ArrayList<>(networkNodes.values());
-//        // (optional) shuffle for random groupings
-//        Collections.shuffle(all, CommonState.r);
-//
-//        int idx = 0;
-//        for (Topic t : topics.values()) {
-//            int assigned = 0;
-//            while (assigned < targetPerTopic && !all.isEmpty()) {
-//                Node n = all.get(idx % all.size());
-//                idx++; assigned++;
-//
-//                PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
-//
-//                if (!p.isSubscribedToTopic(t)) {
-//                    p.subscribeTopic(t);
-//                    p.localMesh .putIfAbsent(t.topicID, new HashSet<>());
-//                    p.gossipMesh.putIfAbsent(t.topicID, new HashSet<>());
-//                }
-//                t.addMember(n);
-//            }
-//        }
-//
-//        // If NETWORK_SIZE > topics * targetPerTopic, assign leftovers round-robin
-//        int membersTotal = topics.values().stream().mapToInt(tp -> tp.getMembers().size()).sum();
-//        if (membersTotal < Network.size()) {
-////            Iterator<Topic> ring = Iterators.cycle(topics.values());
-//            for (Node n : networkNodes.values()) {
-//                boolean alreadyInSome = false;
-//                for (Topic t : topics.values()) {
-//                    if (t.getMembers().contains(n)) { alreadyInSome = true; break; }
-//                }
-//                if (!alreadyInSome) {
-//                    PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
-//                    for (Topic t : topics.values()) {
-//                        if (!p.isSubscribedToTopic(t)) {
-//                            p.subscribeTopic(t);
-//                            p.localMesh .put(t.topicID, new HashSet<>());
-//                            p.gossipMesh.put(t.topicID, new HashSet<>());
-//                        }
-//                        t.addMember(n);
-//                    }
-//                }
-////                if (!alreadyInSome && ring.hasNext()) {
-////                    Topic t = ring.next();
-////                    PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
-////                    p.subscribeTopic(t);
-////                    p.localMesh .putIfAbsent(t.topicID, new HashSet<>());
-////                    p.gossipMesh.putIfAbsent(t.topicID, new HashSet<>());
-////                    t.addMember(n);
-////                }
-//            }
-//        }
-//    }
 
 private void subscribeAll() {
     final int targetPerTopic =
@@ -223,20 +165,21 @@ private void subscribeAll() {
 }
 
 
-//    private void subscribeAll() {
-//        for (Node n : networkNodes.values()) {
-//            PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
-//
-//            for (Topic t : topics.values()) {
-//                if (!p.isSubscribedToTopic(t)) {
-//                    p.subscribeTopic(t);
-//                    p.localMesh .put(t.topicID, new HashSet<>());
-//                    p.gossipMesh.put(t.topicID, new HashSet<>());
-//                }
-//                t.addMember(n);
-//            }
-//        }
-//    }
+// private void subscribeAll() {
+//             // Simple + robust: every node subscribes to every topic.
+//                     // (Use this to validate the pipeline; you can refine later.)
+//                             for (Node n : networkNodes.values()) {
+//                     PulpProtocol p = (PulpProtocol) n.getProtocol(gossipPID);
+//                     for (Topic t : topics.values()) {
+//                             // Protocol-level subscription (used by isSubscribedToTopic)
+//                                     p.subscribeTopic(t);
+//                             // Mesh state for this topic (idempotent)
+//                                     p.localMesh.putIfAbsent(t.topicID, new java.util.HashSet<>());
+//                             // Topic membership set (drives seeding recipient pool)
+//                                     t.addMember(n);
+//                         }
+//                 }
+//         }
 
 
 }

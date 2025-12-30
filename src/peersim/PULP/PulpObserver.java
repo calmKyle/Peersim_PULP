@@ -45,6 +45,8 @@ public final class PulpObserver implements Control {
     private final char delimiter;
     private final boolean append;
 
+    private static final int amountValidators = Configuration.getInt("NUMBER_OF_VALIDATORS", 16384);
+
     public PulpObserver(String prefix) {
         this.pulpPid = Configuration.getPid(prefix +"." + PAR_PROTOCOL);
         this.outFile = Configuration.contains(prefix + "." + PAR_OUTFILE)
@@ -66,7 +68,7 @@ public final class PulpObserver implements Control {
             if (outFile == null || outFile.isEmpty()) {
                 // Print to STDOUT
                 System.out.println(header());
-                for (int i = 0; i < Network.size(); i++) {
+                for (int i = 0; i < amountValidators; i++) {
                     Node n = Network.get(i);
                     String line = lineForNode(now, n);
                     System.out.println(line);
@@ -95,16 +97,16 @@ public final class PulpObserver implements Control {
             throw new RuntimeException("PulpObserver failed to write output: " + e.getMessage(), e);
         }
 
-        for (int i = 0; i < Network.size(); i++) {
-            PulpProtocol p = (PulpProtocol) Network.get(i).getProtocol(pulpPid);
-            boolean push = p.gotPush();
-            boolean pull = p.gotPull();
-
-            if (push && pull)      both++;
-            else if (push)         pushOnly++;
-            else if (pull)         pullOnly++;
-            else                   none++;
-        }
+//        for (int i = 0; i < Network.size(); i++) {
+//            PulpProtocol p = (PulpProtocol) Network.get(i).getProtocol(pulpPid);
+////            boolean push = p.gotPush();
+////            boolean pull = p.gotPull();
+//
+//            if (push && pull)      both++;
+//            else if (push)         pushOnly++;
+//            else if (pull)         pullOnly++;
+//            else                   none++;
+//        }
 
         System.out.printf(
                 "[SUMMARY] pushOnly=%d  pullOnly=%d  both=%d  none=%d%n",
@@ -166,7 +168,7 @@ public final class PulpObserver implements Control {
         int totalSeedParts = seedArrivals.size();
         String seedArrivalsStr = csvQuote(joinTimes(seedArrivals));
         String seedRTTsStr     = csvQuote(joinTimes(seedRTTs));
-        Stat sP = stat(seedRTTs);
+        Stat sP = stat(seedArrivals);
 
         double avgBandwidth = 0.0;
         java.util.Map<Long, Long> sampleArrivalsIdAt = getLongMap(pp,
