@@ -4,3 +4,4 @@ classes/*
 classes/**/*
 pandas/*
 out/*
+simulator-env/*
