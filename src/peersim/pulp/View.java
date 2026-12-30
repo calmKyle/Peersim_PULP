@@ -11,8 +11,28 @@ final class View {
     final LinkedHashMap<Integer,Integer> ages = new LinkedHashMap<>();
     final List<Integer> offered = new ArrayList<>();
 
+    // Section 3.2 interval density with simulated peer IDs and circular distances.
+    private final Map<Integer,Long> seen=new HashMap<>();
+    private void remember(int node) {
+        if (Setup.estimate) seen.put(node,CommonState.getTime());
+    }
+    private static double position(int node) {
+        return new SplittableRandom(node).nextDouble();
+    }
+    double population(int self) {
+        long now=CommonState.getTime();
+        ages.keySet().forEach(this::remember);
+        seen.values().removeIf(t -> now-t>=Setup.densityMs);
+        double center=position(self);
+        double radius=seen.keySet().stream().mapToDouble(id -> {
+            double distance=Math.abs(position(id)-center);
+            return Math.min(distance,1-distance);
+        }).sorted().skip(Setup.densityK-1).findFirst().orElseThrow();
+        return Math.max(seen.size()+1.0,1+(Setup.densityK-1)/(2*radius));
+    }
     void bootstrap(int self) {
         while (ages.size() < Setup.viewSize) ages.put(Setup.directoryPeer(self),0);
+        ages.keySet().forEach(this::remember);
     }
     int randomPeer() {
         int n = CommonState.r.nextInt(ages.size());
@@ -49,7 +69,9 @@ final class View {
     private void merge(int self,List<Entry> incoming,List<Integer> offeredSlots) {
         Iterator<Integer> slots = offeredSlots.iterator();
         for (Entry e : incoming) {
-            if (e.node==self || ages.containsKey(e.node)) continue;
+            if (e.node==self) continue;
+            remember(e.node);
+            if (ages.containsKey(e.node)) continue;
             while (ages.size() >= Setup.viewSize && slots.hasNext()) ages.remove(slots.next());
             if (ages.size()<Setup.viewSize) ages.put(e.node,e.age);
         }

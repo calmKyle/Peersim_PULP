@@ -6,7 +6,6 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.zip.GZIPOutputStream;
 import peersim.config.Configuration;
-import peersim.core.CommonState;
 
 /** Observation at delivery time. No random draws, protocol events or modeled bytes. */
 final class ArrivalObserver {
@@ -16,8 +15,12 @@ final class ArrivalObserver {
         return new BufferedWriter(new OutputStreamWriter(new GZIPOutputStream(
                 Files.newOutputStream(Path.of(filename)), 65536), StandardCharsets.UTF_8), 65536);
     }
+    static String output() {
+        String file=Configuration.getString("OUTPUT");
+        return Setup.slots==1 ? file : file.replaceFirst("(?i)\\.csv$","")+"-slot"+Setup.slot+".csv";
+    }
     static void open() {
-        stem = Configuration.getString("OUTPUT").replaceFirst("(?i)\\.csv$", "");
+        stem = output().replaceFirst("(?i)\\.csv$", "");
         try {
             events = gzip(stem + "-arrivals.csv.gz");
             events.write("time_ms,node,sender,event,item_type,item_id,axis,line,part,row,column,matched_custody,duplicate,send_ms,delivery_delay_ms,sample_request_ms,sample_rtt_ms\n");
@@ -52,7 +55,7 @@ final class ArrivalObserver {
     int asks, timedOut, local, extraCells;
 
     void record(int node,int sender,String event,int id,long sent,long request,boolean cell) {
-        long now=CommonState.getTime();
+        long now=Setup.time();
         Map<Integer,Hits> records=cell ? cells : items;
         Hits h=records.computeIfAbsent(id,k->new Hits());
         boolean duplicate=h.count>0;

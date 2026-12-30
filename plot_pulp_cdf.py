@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-SLOT_MS = 12_000
+SLOT_MS = 20_000
 DEADLINE_MS = 4_000
 COLUMNS = {
     "Seed part arrivals": "Seed Part Arrival Times",

@@ -14,12 +14,30 @@ public final class Pulp implements EDProtocol {
     record Ask(int from, int cell, int line, long requested) {}
     record Cell(int id, long requested) {}
     record Delivery(Object payload, int sender, long sent) {}
-    final ArrivalObserver observer = new ArrivalObserver();
+    ArrivalObserver observer = new ArrivalObserver();
     record Seed(int id) {}
 
     View view;
     final LinkedHashMap<Integer,Long> history = new LinkedHashMap<>();
     final LinkedHashSet<Integer> missing = new LinkedHashSet<>();
+    final LinkedHashMap<Integer,Long> advertised = new LinkedHashMap<>();
+    int expired, emptyReplies, duplicateReplies, scheduled, lastTtl=-1;
+    long samplingStart=-1;
+    Random targets;
+    void resetSlot() {
+        observer=new ArrivalObserver();
+        history.clear();
+        missing.clear();
+        advertised.clear();
+        delivered.clear();
+        custody.clear();
+        pending.clear();
+        useful=useless=previousMissing=duplicates=pulls=pulled=expired=emptyReplies=duplicateReplies=scheduled=0;
+        lastTtl=-1;
+        firstSeed=reconstructed=sampled=samplingStart=-1;
+        bytes=0;
+        targets=Setup.splitRandom ? Setup.stream((long)Setup.slot*Setup.validators+index+1) : CommonState.r;
+    }
     final BitSet delivered = new BitSet();
     final BitSet custody = new BitSet();
     final Set<Integer> pending = new LinkedHashSet<>();
@@ -35,8 +53,9 @@ public final class Pulp implements EDProtocol {
         this.index = index;
         this.pid = pid;
         period = Setup.initial;
+        targets=Setup.splitRandom ? Setup.stream(index+1L) : CommonState.r;
         if (Setup.das && index == Setup.validators) return;
-        silent = Setup.omission > 0 && CommonState.r.nextDouble() < Setup.omission;
+        silent = Setup.omission > 0 && Setup.faults.nextDouble() < Setup.omission;
         if (Setup.cyclon) {
             view = new View();
             view.bootstrap(index);
@@ -46,17 +65,21 @@ public final class Pulp implements EDProtocol {
         timer(Setup.adjust, Tick.ADJUST);
     }
     private int peer() { return view == null ? Setup.directoryPeer(index) : view.randomPeer(); }
-    private long now() { return CommonState.getTime(); }
+    private long now() { return Setup.time(); }
     private void timer(long delay, Object event) {
+        if (Setup.slots>1 && event==Tick.SAMPLES && now()+delay>=Setup.horizon) return;
         EDSimulator.add(delay, event, Network.get(index), pid);
     }
     void send(int dest, Object event, long size) {
         if (silent) return;
         long rate = Setup.das && index == Setup.validators ? Setup.producerBps : Setup.bps;
-        freeAt = Math.max(now(), freeAt) + size * 8000.0 / rate;
+        freeAt = Math.max(CommonState.getTime(), freeAt) + size * 8000.0 / rate;
         bytes += size;
-        long delay = (long)freeAt - now() + Setup.minDelay
+        long delay = (long)freeAt - CommonState.getTime() + Setup.minDelay
                 + CommonState.r.nextInt(Setup.maxDelay - Setup.minDelay + 1);
+        // Charge queued bytes, discard obsolete block traffic at the slot boundary.
+        if (Setup.slots>1 && now()+delay>=Setup.horizon &&
+                !(event instanceof View.Exchange || event instanceof View.Answer)) return;
         if (event instanceof Seed || event instanceof Push || event instanceof Cell ||
                 (event instanceof Reply reply && reply.id >= 0)) {
             event = new Delivery(event,index,now());
@@ -66,6 +89,16 @@ public final class Pulp implements EDProtocol {
     private void expire() {
         Iterator<Long> iter = history.values().iterator();
         while (iter.hasNext() && now() - iter.next() >= Setup.historyMs) iter.remove();
+    }
+    void expireMissing() {
+        var times=advertised.entrySet().iterator();
+        while (times.hasNext()) {
+            var entry=times.next();
+            if (now()-entry.getValue()<Setup.missingMs) break;
+            missing.remove(entry.getKey());
+            times.remove();
+            expired++;
+        }
     }
     private int[] window() {
         expire();
@@ -77,20 +110,25 @@ public final class Pulp implements EDProtocol {
         return age >= Setup.margin && age < Setup.historyMs - Setup.margin;
     }
     private void learn(int[] ids) {
-        for (int id : ids) if (!history.containsKey(id) && !delivered.get(id)) missing.add(id);
+        expireMissing();
+        for (int id : ids) if (!delivered.get(id)) {
+            // Keep insertion order sorted by the last advertisement.
+            missing.add(id);
+            advertised.remove(id);
+            advertised.put(id,now());
+        }
     }
     private boolean accept(int id) {
         if (delivered.get(id)) { duplicates++; return false; }
         delivered.set(id);
         history.put(id, now());
         missing.remove(id);
+        advertised.remove(id);
         if (Setup.das && id / Setup.parts == Setup.lineOf(index)) {
             custody.set(id % Setup.parts);
-            if (custody.cardinality() * 2 >= Setup.parts && reconstructed < 0) reconstructed = now();
-            if (firstSeed < 0) {
-                firstSeed = now();
-                beginSamples();
-            }
+            if (custody.cardinality() >= Setup.threshold && reconstructed < 0) reconstructed = now();
+            if (firstSeed < 0) firstSeed = now();
+            if (samplingStart < 0 && (!Setup.waitForCustody || reconstructed >= 0)) beginSamples();
         }
         return true;
     }
@@ -108,7 +146,8 @@ public final class Pulp implements EDProtocol {
         int[] ranked = order.stream().mapToInt(Integer::intValue).toArray();
         int[] w = window();
         send(peer(), new Pull(index, ranked, w), 24L + 4L*(ranked.length+w.length));
-        pulls++;
+        scheduled++;
+        if (!silent) pulls++;
         timer((long)period, Tick.PULL);
     }
     private void adjust() {
@@ -123,7 +162,7 @@ public final class Pulp implements EDProtocol {
     }
     private void respond(Pull p) {
         int[] w = window();
-        learn(p.window);
+        if (Setup.learnRequests) learn(p.window);
         int match = -1;
         for (int id : p.ranked) {
             Long received = history.get(id);
@@ -132,7 +171,8 @@ public final class Pulp implements EDProtocol {
         send(p.from, new Reply(match, w), 24L + 4L*w.length + (match < 0 ? 0 : Setup.payload));
     }
     private void beginSamples() {
-        while (pending.size() < Setup.target) pending.add(CommonState.r.nextInt(Setup.dim * Setup.dim));
+        samplingStart=now();
+        while (pending.size() < Setup.target) pending.add(targets.nextInt(Setup.dim * Setup.dim));
         requestSamples(false);
     }
     private boolean holds(int cell, int line) {
@@ -159,7 +199,8 @@ public final class Pulp implements EDProtocol {
         else timer(Setup.retry, Tick.SAMPLES);
     }
     public void processEvent(Node node, int protocol, Object event) {
-        if (now() > Setup.horizon) return;
+        if (now() > Setup.horizon || Setup.slot>=Setup.slots) return;
+        expireMissing();
         int sender=index;
         long sent=-1;
         if(event instanceof Delivery packet) {
@@ -177,7 +218,8 @@ public final class Pulp implements EDProtocol {
         else if (event == Tick.SAMPLES) { if (!pending.isEmpty()) requestSamples(true); }
         else if (event instanceof Seed s) {
             observer.record(index,sender,Setup.das ? "producer_seed" : "origin",s.id,sent,-1,false);
-            push(s.id, Setup.ttl);
+            lastTtl=Setup.estimate ? Setup.budget(view.population(index)) : Setup.ttl;
+            push(s.id, lastTtl);
         }
         else if (event instanceof Push p) {
             observer.record(index,sender,"push_data",p.id,sent,-1,false);
@@ -186,8 +228,13 @@ public final class Pulp implements EDProtocol {
         else if (event instanceof Pull p) respond(p);
         else if (event instanceof Reply r) {
             if (r.id >= 0) observer.record(index,sender,"pull_data",r.id,sent,-1,false);
-            if (r.id >= 0 && accept(r.id)) { useful++; pulled++; } else useless++;
-            learn(r.window);
+            boolean fresh=r.id>=0 && accept(r.id);
+            if (fresh) { useful++; pulled++; }
+            else {
+                useless++;
+                if (r.id<0) emptyReplies++; else duplicateReplies++;
+            }
+            if (fresh || Setup.learnUseless) learn(r.window);
         } else if (event instanceof Ask a) {
             if (holds(a.cell, a.line)) send(a.from, new Cell(a.cell,a.requested), 24L+Setup.cellBytes);
         } else if (event instanceof Cell c) {
